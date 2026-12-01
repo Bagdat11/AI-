@@ -42,6 +42,8 @@ ALLOWED_PLATFORM_DOCS = {
     ".ppt": "application/vnd.ms-powerpoint",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".txt": "text/plain",
+    ".html": "text/html",
+    ".htm": "text/html",
 }
 
 FALLBACK_TESTS: dict[str, dict] = {}
@@ -77,9 +79,9 @@ TRANSLATIONS = {
         "field_desc": "Қысқаша сипаттамасы",
         "placeholder_desc": "Жұмыстың мазмұны, нәтижесі немесе ескертпе...",
         "field_pdf": "PDF құжат тіркеу (міндетті емес, 50 МБ дейін)",
-        "field_doc_platforms": "Құжат тіркеу (PDF, DOC, DOCX, XLS, PPT, 50 МБ дейін)",
+        "field_doc_platforms": "Құжат тіркеу (PDF, DOC, DOCX, XLS, PPT, HTML, 50 МБ дейін)",
         "drop_hint": "PDF файлды таңдау үшін басыңыз немесе осы жерге сүйреп әкеліңіз",
-        "drop_hint_platforms": "Құжатты (PDF, DOC, DOCX т.б.) таңдау үшін басыңыз немесе осында сүйреп әкеліңіз",
+        "drop_hint_platforms": "Құжатты (PDF, DOC, DOCX, HTML т.б.) таңдау үшін басыңыз немесе осында сүйреп әкеліңіз",
         "selected_prefix": "Таңдалды:",
         "btn_save": "Портфолиоға сақтау",
         "list_title": "Сақталған материалдар тізімі",
@@ -175,9 +177,9 @@ TRANSLATIONS = {
         "field_desc": "Краткое описание",
         "placeholder_desc": "Содержание работы, результат или примечание...",
         "field_pdf": "Прикрепить PDF-документ (необязательно, до 50 МБ)",
-        "field_doc_platforms": "Прикрепить документ (PDF, DOC, DOCX, XLS, PPT, до 50 МБ)",
+        "field_doc_platforms": "Прикрепить документ (PDF, DOC, DOCX, XLS, PPT, HTML, до 50 МБ)",
         "drop_hint": "Нажмите, чтобы выбрать PDF-файл, или перетащите его сюда",
-        "drop_hint_platforms": "Нажмите, чтобы выбрать документ (PDF, DOC, DOCX и др.), или перетащите сюда",
+        "drop_hint_platforms": "Нажмите, чтобы выбрать документ (PDF, DOC, DOCX, HTML и др.), или перетащите сюда",
         "selected_prefix": "Выбрано:",
         "btn_save": "Сохранить в портфолио",
         "list_title": "Список сохранённых материалов",
