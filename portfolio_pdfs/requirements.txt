@@ -1,10 +1,10 @@
 fastapi
-uvicorn[standard]
+uvicorn
 jinja2
 python-multipart
-itsdangerous
-bcrypt
 python-dotenv
 supabase
+bcrypt
+httpx
 anthropic
 python-docx
