@@ -1,3 +1,8 @@
+
+
+
+Значок PY-файла
+main
 import base64
 import html
 import io
@@ -45,7 +50,7 @@ if not SUPABASE_URL or not SUPABASE_KEY:
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 claude_client = (
-    anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=60.0)
+    anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=90.0)
     if ANTHROPIC_API_KEY
     else None
 )
@@ -306,27 +311,88 @@ def _strip_md(text: str) -> str:
     return cleaned
 
 
+def _split_md_table_cells(row_str: str) -> list[str]:
+    s = row_str.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        s = s[:-1]
+    # Экранированный \| ажырату үшін уақытша маркер қолдану
+    placeholder = "__PIPE_ESC__"
+    s = s.replace("\\|", placeholder)
+    raw_cells = s.split("|")
+    return [_strip_md(c.replace(placeholder, "|").strip()) for c in raw_cells]
+
+
 def _is_md_table_row(line: str) -> bool:
     s = line.strip()
-    return s.startswith("|") and s.endswith("|") and s.count("|") >= 2
+    if not s or "|" not in s:
+        return False
+    # Кесте жолы кемінде 2 бағаннан тұруы керек (| a | b | немесе a | b | c)
+    if s.startswith("|") and s.endswith("|") and s.count("|") >= 2:
+        return True
+    if not s.startswith("|") and s.count("|") >= 2:
+        return True
+    return False
 
 
 def _is_md_separator_row(line: str) -> bool:
-    s = line.strip().strip("|")
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        s = s[:-1]
     if not s:
         return False
     parts = [p.strip() for p in s.split("|")]
-    return all(re.match(r"^:?-{2,}:?$", p) for p in parts if p != "")
+    non_empty = [p for p in parts if p != ""]
+    if not non_empty:
+        return False
+    return all(re.match(r"^:?-{2,}:?$", p) for p in non_empty)
+
+
+def _set_cell_shading(cell, fill_hex: str) -> None:
+    tcPr = cell._tc.get_or_add_tcPr()
+    for child in list(tcPr):
+        if child.tag.endswith("shd"):
+            tcPr.remove(child)
+    from docx.oxml import parse_xml
+    shd = parse_xml(f'<w:shd xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:fill="{fill_hex}"/>')
+    tcPr.append(shd)
+
+
+def _set_cell_margins(cell, top: int = 90, bottom: int = 90, left: int = 130, right: int = 130) -> None:
+    tcPr = cell._tc.get_or_add_tcPr()
+    for child in list(tcPr):
+        if child.tag.endswith("tcMar"):
+            tcPr.remove(child)
+    from docx.oxml import parse_xml
+    tcMar = parse_xml(
+        f'<w:tcMar xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f'<w:top w:w="{top}" w:type="dxa"/>'
+        f'<w:bottom w:w="{bottom}" w:type="dxa"/>'
+        f'<w:left w:w="{left}" w:type="dxa"/>'
+        f'<w:right w:w="{right}" w:type="dxa"/>'
+        f'</w:tcMar>'
+    )
+    tcPr.append(tcMar)
 
 
 def build_plan_docx(title_text: str, plan_body: str) -> bytes:
+    from docx.shared import Pt, RGBColor
+
     doc = DocxDocument()
+    normal_style = doc.styles["Normal"]
+    normal_style.font.name = "Calibri"
+    normal_style.font.size = Pt(11)
+
     heading = doc.add_heading(
         _strip_md(title_text) or "Тәрбие сабағының жоспары (№130 бұйрық)",
         level=1,
     )
     if heading.runs:
         heading.runs[0].bold = True
+        heading.runs[0].font.color.rgb = RGBColor(0x1E, 0x3A, 0x8A)
 
     lines = plan_body.splitlines()
     i = 0
@@ -335,17 +401,18 @@ def build_plan_docx(title_text: str, plan_body: str) -> bytes:
     while i < n:
         stripped = lines[i].strip()
 
-        if not stripped or stripped == "---":
+        if not stripped or re.match(r"^(-{3,}|\*{3,}|_{3,})$", stripped):
             i += 1
             continue
 
-        if _is_md_table_row(stripped):
+        if _is_md_table_row(stripped) and not _is_md_separator_row(stripped):
             table_rows: list[list[str]] = []
             while i < n and _is_md_table_row(lines[i].strip()):
                 row_str = lines[i].strip()
                 if not _is_md_separator_row(row_str):
-                    cells = [_strip_md(c.strip()) for c in row_str.strip("|").split("|")]
-                    table_rows.append(cells)
+                    cells = _split_md_table_cells(row_str)
+                    if any(cells):
+                        table_rows.append(cells)
                 i += 1
 
             if table_rows:
@@ -356,21 +423,42 @@ def build_plan_docx(title_text: str, plan_body: str) -> bytes:
                     for c_idx in range(col_count):
                         cell_val = r_data[c_idx] if c_idx < len(r_data) else ""
                         cell_obj = word_table.cell(r_idx, c_idx)
-                        cell_obj.text = ""
+                        _set_cell_margins(cell_obj)
+                        if r_idx == 0:
+                            _set_cell_shading(cell_obj, "E2E8F0")
+                        elif r_idx % 2 == 0:
+                            _set_cell_shading(cell_obj, "F8FAFC")
+
                         p = cell_obj.paragraphs[0]
-                        run = p.add_run(cell_val)
-                        if r_idx == 0 or c_idx == 0:
-                            run.bold = True
+                        p.paragraph_format.space_before = Pt(1)
+                        p.paragraph_format.space_after = Pt(2)
+                        # Ұяшық ішіндегі <br> немесе жаңа жолдарды өңдеу
+                        cell_lines = re.split(r"<br\s*/?>|\n", cell_val)
+                        for idx_cl, cl in enumerate(cell_lines):
+                            if idx_cl > 0:
+                                p = cell_obj.add_paragraph()
+                                p.paragraph_format.space_before = Pt(1)
+                                p.paragraph_format.space_after = Pt(2)
+                            run = p.add_run(cl.strip())
+                            run.font.size = Pt(10.5)
+                            if r_idx == 0:
+                                run.bold = True
                 doc.add_paragraph("")
             continue
 
-        clean_line = _strip_md(stripped.lstrip("#").strip())
-        if re.match(r"^(\d+[\).\s]+|[А-ЯӘІҢҒҮҰҚӨҺ]\.\s+)", clean_line) and len(clean_line) < 120:
+        clean_line = _strip_md(re.sub(r"^#{1,6}\s*", "", stripped).strip())
+        if re.match(r"^(\d+[\).\s]+|[А-ЯӘІҢҒҮҰҚӨҺA-Za-z]\.[\s]+)", clean_line) and len(clean_line) < 130:
             p = doc.add_paragraph()
+            p.paragraph_format.space_before = Pt(6)
+            p.paragraph_format.space_after = Pt(3)
             run = p.add_run(clean_line)
             run.bold = True
+            run.font.size = Pt(12)
+            run.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
         else:
             p = doc.add_paragraph()
+            p.paragraph_format.space_before = Pt(1)
+            p.paragraph_format.space_after = Pt(3)
             if ":" in clean_line and len(clean_line.split(":", 1)[0]) < 45:
                 key_part, val_part = clean_line.split(":", 1)
                 r1 = p.add_run(key_part + ":")
@@ -966,14 +1054,15 @@ async def ask_ai(
         "Сен колледж оқытушысы мен кураторына арналған тәжірибелі әдіскерсің. "
         "Міндетің: берілген ТАҚЫРЫПҚА толық сай, №130 бұйрық талаптарына сәйкес толық әрі сауатты **Тәрбие сабағының жоспарын** құрастыру. "
         "Егер файл үлгі/құрылым ретінде тіркелсе, тек құрылымын басшылыққа ал, бірақ жаңа берілген тақырыпқа толық бейімдеп жаз. "
-        "Басқа тақырыптағы (мысалы, бөтен тақырыптардағы) сөздер мен мысалдарды араластырма, жасанды немесе қате сөздер ойлап таппа. "
-        "Жалпы мәліметтерді, ресурстарды және сабақтың барысын Markdown кесте (`| ... |`) түрінде анық етіп жаз. "
+        "Басқа тақырыптағы сөздер мен мысалдарды араластырма, жасанды немесе мағынасыз сөз тіркестерін қолданба. "
+        "Жалпы мәліметтерді, ресурстарды және сабақтың барысын міндетті түрде Markdown кесте (`| ... |` және `| --- | --- |`) түрінде жаз. "
+        "Кесте ішінде жаңа жол қажет болса `<br>` қолдан, бірақ кестенің бір қатарын бірнеше бөлек жолға бөлме. "
         "Жоспар құрылымында мына бөлімдер толық аяқталып жазылсын:\n"
-        "1. Жалпы мәліметтер (кесте түрінде).\n"
+        "1. Жалпы мәліметтер (2 бағанды кесте: Параметр | Мәлімет).\n"
         "2. Тәрбие сабағының мақсаты мен міндеттері.\n"
         "3. Күтілетін нәтижелер.\n"
-        "4. Қажетті ресурстар мен көрнекіліктер (кесте түрінде).\n"
-        "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім / тапсырмалар, Қорытынды және рефлексия — кесте түрінде, уақытымен).\n"
+        "4. Қажетті ресурстар мен көрнекіліктер (кесте түрінде: Ресурс түрі | Атауы | Мақсаты).\n"
+        "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім / тапсырмалар, Қорытынды және рефлексия — кесте түрінде: Кезеңі | Уақыты | Педагогтің әрекеті | Оқушының әрекеті | Ресурстар мен бағалау).\n"
         f"Оқытушы: {user_obj.get('full_name', '')}, пәні/модулі: {user_obj.get('subject', '')}, бөлім: {section_name}. "
         f"{lang_rule}"
     )
@@ -991,7 +1080,7 @@ async def ask_ai(
     base_instruction = (
         clean_prompt
         if clean_prompt
-        else "Көрсетілген тақырып пен деректерге сай 130-бұйрық бойынша тәрбие сабағының толық жоспарын жасап бер."
+        else "Көрсетілген тақырып пен деректерге сай 130-бұйрық бойынша тәрбие сабағының толық жоспарын кестелермен қоса жасап бер."
     )
     user_text = ("\n".join(meta_lines) + "\nНұсқау: " + base_instruction) if meta_lines else base_instruction
 
@@ -1290,3 +1379,5 @@ async def delete_item(request: Request, item_id: str, category: str = Form("own_
         supabase.table("portfolio_items").delete().eq("id", item_id).eq("user_id", user["id"]).execute()
 
     return RedirectResponse(url=f"/?category={category}", status_code=303)
+Объяснить
+Выполняю анализ
