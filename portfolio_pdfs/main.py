@@ -44,7 +44,11 @@ if not SUPABASE_URL or not SUPABASE_KEY:
     raise RuntimeError(".env файлында SUPABASE_URL немесе SUPABASE_KEY көрсетілмеген")
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
-claude_client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY) if ANTHROPIC_API_KEY else None
+claude_client = (
+    anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=45.0)
+    if ANTHROPIC_API_KEY
+    else None
+)
 BUCKET_NAME = "portfolio_pdfs"
 
 ALLOWED_PLATFORM_DOCS = {
@@ -275,7 +279,12 @@ TRANSLATIONS = {
 
 BASE_DIR = Path(__file__).resolve().parent
 app = FastAPI(title="AI ұстаз")
-app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=SESSION_SECRET,
+    https_only=True,
+    same_site="lax",
+)
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 
@@ -327,7 +336,7 @@ def generate_with_claude(system_prompt: str, content_blocks: list) -> str:
         try:
             message = claude_client.messages.create(
                 model=model_name,
-                max_tokens=4096,
+                max_tokens=2048,
                 system=system_prompt,
                 messages=[{"role": "user", "content": content_blocks}],
             )
@@ -896,7 +905,7 @@ async def ask_ai(
             except Exception as exc:
                 request.session["ai_error"] = f"DOCX құжатты оқу қатесі: {exc}"
                 return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
-            user_text = f"{user_text}\n\nЖүктелген Word (.docx) құжат мәтіні:\n{extracted[:40000]}"
+            user_text = f"{user_text}\n\nЖүктелген Word (.docx) құжат мәтіні:\n{extracted[:25000]}"
         elif doc_ext == ".doc":
             request.session["ai_error"] = (
                 "Ескі .doc форматы тікелей оқылмайды. Файлды Word-та ашып, "
@@ -905,7 +914,7 @@ async def ask_ai(
             return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
         elif doc_ext == ".txt":
             text_val = doc_bytes.decode("utf-8", errors="replace")
-            user_text = f"{user_text}\n\nЖүктелген құжат мәтіні:\n{text_val[:40000]}"
+            user_text = f"{user_text}\n\nЖүктелген құжат мәтіні:\n{text_val[:25000]}"
         else:
             request.session["ai_error"] = "Тәрбие жоспары үшін PDF немесе DOCX (.docx) файлын жүктеңіз."
             return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
