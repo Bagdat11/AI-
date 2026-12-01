@@ -790,7 +790,7 @@
                 <input
                   type="file"
                   name="pdf_file"
-                  accept="{% if active_category == 'platforms' %}.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document{% else %}application/pdf,.pdf{% endif %}"
+                  accept="{% if active_category == 'platforms' %}.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.html,.htm{% else %}.pdf,application/pdf{% endif %}"
                   onchange="document.getElementById('chosen-file').textContent = this.files[0] ? '{{ t.selected_prefix }} ' + this.files[0].name : ''"
                 />
                 <div class="file-drop-content">
