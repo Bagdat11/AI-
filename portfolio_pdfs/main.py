@@ -1,8 +1,3 @@
-
-
-
-Значок PY-файла
-main_v2
 import base64
 import html
 import io
@@ -1448,7 +1443,3 @@ async def delete_item(request: Request, item_id: str, category: str = Form("own_
         supabase.table("portfolio_items").delete().eq("id", item_id).eq("user_id", user["id"]).execute()
 
     return RedirectResponse(url=f"/?category={category}", status_code=303)
-Заметка
-Выделить
-Объяснить
-Обработано и проанализировано в коде
