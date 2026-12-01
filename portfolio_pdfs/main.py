@@ -1,5 +1,6 @@
 import base64
 import html
+import io
 import json
 import os
 import re
@@ -11,6 +12,7 @@ from typing import Optional
 import anthropic
 import bcrypt
 import httpx
+from docx import Document as DocxDocument
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -25,7 +27,7 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
 SESSION_SECRET = os.getenv("SESSION_SECRET", "dev-secret-key")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
-CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-4-5").strip()
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5").strip() or "claude-sonnet-5-5"
 
 if not SUPABASE_URL or not SUPABASE_KEY:
     raise RuntimeError(".env файлында SUPABASE_URL немесе SUPABASE_KEY көрсетілмеген")
@@ -40,7 +42,7 @@ ALLOWED_PLATFORM_DOCS = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".xls": "application/vnd.ms-excel",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ".ppt": "application/vnd.ms-powerpoint",
+    ".ppt": "application/vnd.powerpoint",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".txt": "text/plain",
     ".html": "text/html",
@@ -79,9 +81,9 @@ TRANSLATIONS = {
         "field_date": "Күні",
         "field_desc": "Қысқаша сипаттамасы",
         "placeholder_desc": "Жұмыстың мазмұны, нәтижесі немесе ескертпе...",
-        "field_pdf": "PDF құжат тіркеу (міндетті емес, 50 МБ дейін)",
+        "field_pdf": "Құжат тіркеу (PDF немесе DOCX, міндетті емес, 50 МБ дейін)",
         "field_doc_platforms": "Құжат тіркеу (PDF, DOC, DOCX, XLS, PPT, HTML, 50 МБ дейін)",
-        "drop_hint": "PDF файлды таңдау үшін басыңыз немесе осы жерге сүйреп әкеліңіз",
+        "drop_hint": "PDF немесе DOCX файлды таңдау үшін басыңыз немесе осы жерге сүйреп әкеліңіз",
         "drop_hint_platforms": "Құжатты (PDF, DOC, DOCX, HTML т.б.) таңдау үшін басыңыз немесе осында сүйреп әкеліңіз",
         "selected_prefix": "Таңдалды:",
         "btn_save": "Портфолиоға сақтау",
@@ -95,7 +97,7 @@ TRANSLATIONS = {
         "empty_desc": "Жоғарыдағы форма арқылы алғашқы құжатты немесе жетістікті қосыңыз.",
         "logout_title": "Жүйеден шығу",
         "ai_title": "130-бұйрық бойынша тәрбие сабағының жоспары",
-        "ai_subtitle": "PDF файл жүктеңіз — Claude API құжатты талдап, 130-бұйрық талаптарына сай тәрбие сабағының жоспарын қатесіз толтырып береді",
+        "ai_subtitle": "PDF немесе Word (.docx) файл жүктеңіз — Claude API құжатты талдап, 130-бұйрық талаптарына сай тәрбие сабағының жоспарын қатесіз толтырып береді",
         "field_topic": "Тәрбие сабағының тақырыбы",
         "placeholder_topic": "Мысалы: Адалдық — ар тазалығы",
         "field_group": "Топ / Курс",
@@ -106,7 +108,7 @@ TRANSLATIONS = {
         "ai_btn": "130-бұйрық жоспарын жасау",
         "ai_answer_label": "Дайын 130-бұйрық жоспары:",
         "ai_missing_key": "Render Environment немесе .env файлында ANTHROPIC_API_KEY көрсетілмеген.",
-        "ai_empty_prompt": "PDF файл жүктеңіз немесе тақырып/нұсқау жазыңыз.",
+        "ai_empty_prompt": "PDF/DOCX файл жүктеңіз немесе тақырып/нұсқау жазыңыз.",
         "ai_error": "Claude API қатесі:",
         "avatar_error": "Суретті жүктеу қатесі:",
         "test_title_heading": "Тәрбие тест",
@@ -177,9 +179,9 @@ TRANSLATIONS = {
         "field_date": "Дата",
         "field_desc": "Краткое описание",
         "placeholder_desc": "Содержание работы, результат или примечание...",
-        "field_pdf": "Прикрепить PDF-документ (необязательно, до 50 МБ)",
+        "field_pdf": "Прикрепить документ (PDF или DOCX, необязательно, до 50 МБ)",
         "field_doc_platforms": "Прикрепить документ (PDF, DOC, DOCX, XLS, PPT, HTML, до 50 МБ)",
-        "drop_hint": "Нажмите, чтобы выбрать PDF-файл, или перетащите его сюда",
+        "drop_hint": "Нажмите, чтобы выбрать PDF или DOCX файл, или перетащите его сюда",
         "drop_hint_platforms": "Нажмите, чтобы выбрать документ (PDF, DOC, DOCX, HTML и др.), или перетащите сюда",
         "selected_prefix": "Выбрано:",
         "btn_save": "Сохранить в портфолио",
@@ -193,7 +195,7 @@ TRANSLATIONS = {
         "empty_desc": "Добавьте первый документ или достижение через форму выше.",
         "logout_title": "Выйти из системы",
         "ai_title": "План воспитательного занятия по приказу №130",
-        "ai_subtitle": "Загрузите PDF-файл — Claude API проанализирует документ и без ошибок заполнит план воспитательного занятия по приказу №130",
+        "ai_subtitle": "Загрузите PDF или Word (.docx) файл — Claude API проанализирует документ и без ошибок заполнит план воспитательного занятия по приказу №130",
         "field_topic": "Тема воспитательного занятия",
         "placeholder_topic": "Например: Честность — чистота совести",
         "field_group": "Группа / Курс",
@@ -204,7 +206,7 @@ TRANSLATIONS = {
         "ai_btn": "Сформировать план по №130",
         "ai_answer_label": "Готовый план по приказу №130:",
         "ai_missing_key": "В Environment на Render или в файле .env не указан ANTHROPIC_API_KEY.",
-        "ai_empty_prompt": "Загрузите PDF-файл или укажите тему/инструкцию.",
+        "ai_empty_prompt": "Загрузите PDF/DOCX файл или укажите тему/инструкцию.",
         "ai_error": "Ошибка Claude API:",
         "avatar_error": "Ошибка загрузки фото:",
         "test_title_heading": "Воспитательный тест",
@@ -262,6 +264,20 @@ BASE_DIR = Path(__file__).resolve().parent
 app = FastAPI(title="AI ұстаз")
 app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET)
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+
+
+def extract_docx_text(file_bytes: bytes) -> str:
+    doc = DocxDocument(io.BytesIO(file_bytes))
+    parts: list[str] = []
+    for p in doc.paragraphs:
+        if p.text.strip():
+            parts.append(p.text.strip())
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [c.text.strip() for c in row.cells if c.text.strip()]
+            if cells:
+                parts.append(" | ".join(cells))
+    return "\n".join(parts)
 
 
 def get_lang(request: Request) -> str:
@@ -735,13 +751,15 @@ async def ask_ai(
 
     request.session["ai_prompt"] = clean_prompt
 
-    pdf_bytes: Optional[bytes] = None
-    pdf_filename = ""
+    doc_bytes: Optional[bytes] = None
+    doc_filename = ""
+    doc_ext = ""
     if pdf_file and pdf_file.filename:
-        pdf_filename = pdf_file.filename
-        pdf_bytes = await pdf_file.read()
+        doc_filename = pdf_file.filename
+        doc_ext = os.path.splitext(doc_filename)[1].lower()
+        doc_bytes = await pdf_file.read()
 
-    if not pdf_bytes and not clean_prompt and not clean_topic:
+    if not doc_bytes and not clean_prompt and not clean_topic:
         request.session["ai_error"] = t["ai_empty_prompt"]
         return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
 
@@ -758,14 +776,14 @@ async def ask_ai(
 
     system_prompt = (
         "Сен колледж оқытушысы мен кураторына арналған тәжірибелі әдіскерсің. "
-        "Міндетің: берілген PDF құжаттың мазмұнына, көрсетілген деректерге (тақырып, топ, уақыты) және қосымша нұсқауға сүйене отырып, "
+        "Міндетің: берілген құжаттың мазмұнына, көрсетілген деректерге (тақырып, топ, уақыты) және қосымша нұсқауға сүйене отырып, "
         "№130 бұйрық талаптарына сай толық әрі құрылымды **Тәрбие сабағының жоспарын** құрастыру. "
-        "PDF құжаттағы деректер мен ойларды бұрмалама, қатесіз және нақты толтыр. "
+        "Құжаттағы деректер мен ойларды бұрмалама, қатесіз және нақты толтыр. "
         "Жоспар құрылымында мына бөлімдер болсын:\n"
         "1. Жалпы мәліметтер (Білім беру ұйымы/колледж, педагог/куратор, топ/курс, уақыты/күні, тақырыбы).\n"
         "2. Тәрбие сабағының мақсаты мен міндеттері.\n"
         "3. Күтілетін нәтижелер.\n"
-        "4. Қажетті ресурстар, көрнекіліктер және PDF құжат негізіндегі материалдар.\n"
+        "4. Қажетті ресурстар, көрнекіліктер және құжат негізіндегі материалдар.\n"
         "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім / талқылау / тапсырмалар, Қорытынды және рефлексия — уақыт бөлінуімен).\n"
         f"Оқытушы: {user.get('full_name', '')}, пәні/модулі: {user.get('subject', '')}, бөлім: {section_name}. "
         f"{lang_rule}"
@@ -778,28 +796,43 @@ async def ask_ai(
         meta_lines.append(f"Топ / Курс: {clean_group}")
     if clean_time:
         meta_lines.append(f"Уақыты / Күні: {clean_time}")
-    if pdf_filename:
-        meta_lines.append(f"PDF файл: {pdf_filename}")
+    if doc_filename:
+        meta_lines.append(f"Файл: {doc_filename}")
 
     base_instruction = (
         clean_prompt
         if clean_prompt
-        else "Жүктелген PDF құжат және көрсетілген мәліметтер негізінде 130-бұйрық бойынша тәрбие сабағының жоспарын толық толтырып бер."
+        else "Жүктелген құжат және көрсетілген мәліметтер негізінде 130-бұйрық бойынша тәрбие сабағының жоспарын толық толтырып бер."
     )
     user_text = ("\n".join(meta_lines) + "\nНұсқау: " + base_instruction) if meta_lines else base_instruction
 
     content_blocks: list = []
-    if pdf_bytes:
-        content_blocks.append(
-            {
-                "type": "document",
-                "source": {
-                    "type": "base64",
-                    "media_type": "application/pdf",
-                    "data": base64.standard_b64encode(pdf_bytes).decode("utf-8"),
-                },
-            }
-        )
+    if doc_bytes:
+        if doc_ext == ".pdf":
+            content_blocks.append(
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "application/pdf",
+                        "data": base64.standard_b64encode(doc_bytes).decode("utf-8"),
+                    },
+                }
+            )
+        elif doc_ext in (".docx", ".doc"):
+            try:
+                extracted = extract_docx_text(doc_bytes)
+            except Exception as exc:
+                request.session["ai_error"] = f"Word құжатты оқу қатесі: {exc}"
+                return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
+            user_text = f"{user_text}\n\nЖүктелген Word құжат мәтіні:\n{extracted[:40000]}"
+        elif doc_ext == ".txt":
+            text_val = doc_bytes.decode("utf-8", errors="replace")
+            user_text = f"{user_text}\n\nЖүктелген құжат мәтіні:\n{text_val[:40000]}"
+        else:
+            request.session["ai_error"] = "Тәрбие жоспары үшін PDF немесе Word (.docx) файлын жүктеңіз."
+            return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
+
     content_blocks.append({"type": "text", "text": user_text})
 
     try:
@@ -812,7 +845,7 @@ async def ask_ai(
         answer_parts = [
             block.text
             for block in message.content
-            if getattr(block, "type", None) == "text"
+            if getattr(block, "type", None) == "text" and getattr(block, "text", None)
         ]
         request.session["ai_response"] = "\n".join(answer_parts).strip()
     except Exception as exc:
