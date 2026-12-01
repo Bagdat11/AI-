@@ -683,7 +683,7 @@
           <div class="form-grid">
             <div class="full-width">
               <label>{{ t.field_topic }}</label>
-              <input type="text" name="topic" placeholder="{{ t.placeholder_topic }}" />
+              <input type="text" name="topic" value="{{ ai_topic_saved or '' }}" placeholder="{{ t.placeholder_topic }}" />
             </div>
 
             <div>
@@ -702,7 +702,7 @@
                 <input
                   type="file"
                   name="pdf_file"
-                  accept="application/pdf,.pdf"
+                  accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                   onchange="document.getElementById('ai-chosen-file').textContent = this.files[0] ? '{{ t.selected_prefix }} ' + this.files[0].name : ''"
                 />
                 <div class="file-drop-content">
@@ -734,6 +734,12 @@
           <div class="ai-box">
             <strong>{{ t.ai_answer_label }}</strong>
             <div>{{ ai_response }}</div>
+            <div style="margin-top:16px; display:flex; justify-content:flex-end;">
+              <a class="btn-submit" href="/ai/download-docx" style="text-decoration:none; background:#059669; box-shadow:0 4px 12px rgba(5,150,105,0.25);">
+                <i data-lucide="download" style="width:16px;height:16px;"></i>
+                {{ t.ai_download_btn }}
+              </a>
+            </div>
           </div>
         {% endif %}
       </div>
