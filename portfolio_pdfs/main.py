@@ -282,7 +282,6 @@ app = FastAPI(title="AI ұстаз")
 app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET)
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
-# Соңғы дайындалған жоспарды .docx жүктеу үшін сақтау (сессияға тәуелсіз)
 LAST_GENERATED_PLANS: dict[str, dict[str, str]] = {}
 
 
@@ -300,24 +299,87 @@ def extract_docx_text(file_bytes: bytes) -> str:
     return "\n".join(parts)
 
 
+def _strip_md(text: str) -> str:
+    cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
+    cleaned = re.sub(r"__(.*?)__", r"\1", cleaned)
+    cleaned = cleaned.replace("`", "").strip()
+    return cleaned
+
+
+def _is_md_table_row(line: str) -> bool:
+    s = line.strip()
+    return s.startswith("|") and s.endswith("|") and s.count("|") >= 2
+
+
+def _is_md_separator_row(line: str) -> bool:
+    s = line.strip().strip("|")
+    if not s:
+        return False
+    parts = [p.strip() for p in s.split("|")]
+    return all(re.match(r"^:?-{2,}:?$", p) for p in parts if p != "")
+
+
 def build_plan_docx(title_text: str, plan_body: str) -> bytes:
     doc = DocxDocument()
-    heading = doc.add_heading(title_text or "Тәрбие сабағының жоспары (№130 бұйрық)", level=1)
+    heading = doc.add_heading(
+        _strip_md(title_text) or "Тәрбие сабағының жоспары (№130 бұйрық)",
+        level=1,
+    )
     if heading.runs:
         heading.runs[0].bold = True
 
-    for raw_line in plan_body.splitlines():
-        line = raw_line.strip()
-        if not line:
-            doc.add_paragraph("")
+    lines = plan_body.splitlines()
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        stripped = lines[i].strip()
+
+        if not stripped or stripped == "---":
+            i += 1
             continue
-        clean_line = line.lstrip("#* ").rstrip("*")
-        if re.match(r"^(\d+[\).\s]+|[А-ЯӘІҢҒҮҰҚӨҺ]\.\s+)", clean_line) and len(clean_line) < 110:
+
+        if _is_md_table_row(stripped):
+            table_rows: list[list[str]] = []
+            while i < n and _is_md_table_row(lines[i].strip()):
+                row_str = lines[i].strip()
+                if not _is_md_separator_row(row_str):
+                    cells = [_strip_md(c.strip()) for c in row_str.strip("|").split("|")]
+                    table_rows.append(cells)
+                i += 1
+
+            if table_rows:
+                col_count = max(len(r) for r in table_rows)
+                word_table = doc.add_table(rows=len(table_rows), cols=col_count)
+                word_table.style = "Table Grid"
+                for r_idx, r_data in enumerate(table_rows):
+                    for c_idx in range(col_count):
+                        cell_val = r_data[c_idx] if c_idx < len(r_data) else ""
+                        cell_obj = word_table.cell(r_idx, c_idx)
+                        cell_obj.text = ""
+                        p = cell_obj.paragraphs[0]
+                        run = p.add_run(cell_val)
+                        if r_idx == 0 or c_idx == 0:
+                            run.bold = True
+                doc.add_paragraph("")
+            continue
+
+        clean_line = _strip_md(stripped.lstrip("#").strip())
+        if re.match(r"^(\d+[\).\s]+|[А-ЯӘІҢҒҮҰҚӨҺ]\.\s+)", clean_line) and len(clean_line) < 120:
             p = doc.add_paragraph()
             run = p.add_run(clean_line)
             run.bold = True
         else:
-            doc.add_paragraph(clean_line)
+            p = doc.add_paragraph()
+            if ":" in clean_line and len(clean_line.split(":", 1)[0]) < 45:
+                key_part, val_part = clean_line.split(":", 1)
+                r1 = p.add_run(key_part + ":")
+                r1.bold = True
+                p.add_run(val_part)
+            else:
+                p.add_run(clean_line)
+
+        i += 1
 
     buf = io.BytesIO()
     doc.save(buf)
@@ -905,8 +967,9 @@ async def ask_ai(
         "Міндетің: берілген құжаттың мазмұнына, көрсетілген деректерге (тақырып, топ, уақыты) және қосымша нұсқауға сүйене отырып, "
         "№130 бұйрық талаптарына сай толық әрі құрылымды **Тәрбие сабағының жоспарын** құрастыру. "
         "Құжаттағы деректер мен ойларды бұрмалама, қатесіз және нақты толтыр. "
+        "Жалпы мәліметтерді және сабақтың барысын Markdown кесте (`| ... |`) түрінде де нақты көрсет. "
         "Жоспар құрылымында мына бөлімдер болсын:\n"
-        "1. Жалпы мәліметтер (Білім беру ұйымы/колледж, педагог/куратор, топ/курс, уақыты/күні, тақырыбы).\n"
+        "1. Жалпы мәліметтер.\n"
         "2. Тәрбие сабағының мақсаты мен міндеттері.\n"
         "3. Күтілетін нәтижелер.\n"
         "4. Қажетті ресурстар, көрнекіліктер және құжат негізіндегі материалдар.\n"
