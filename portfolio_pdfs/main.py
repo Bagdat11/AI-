@@ -1,8 +1,3 @@
-
-
-
-Значок PY-файла
-main
 import base64
 import html
 import io
@@ -18,6 +13,8 @@ import anthropic
 import bcrypt
 import httpx
 from docx import Document as DocxDocument
+from docx.oxml import parse_xml
+from docx.shared import Pt, RGBColor
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
@@ -317,7 +314,6 @@ def _split_md_table_cells(row_str: str) -> list[str]:
         s = s[1:]
     if s.endswith("|"):
         s = s[:-1]
-    # Экранированный \| ажырату үшін уақытша маркер қолдану
     placeholder = "__PIPE_ESC__"
     s = s.replace("\\|", placeholder)
     raw_cells = s.split("|")
@@ -328,7 +324,6 @@ def _is_md_table_row(line: str) -> bool:
     s = line.strip()
     if not s or "|" not in s:
         return False
-    # Кесте жолы кемінде 2 бағаннан тұруы керек (| a | b | немесе a | b | c)
     if s.startswith("|") and s.endswith("|") and s.count("|") >= 2:
         return True
     if not s.startswith("|") and s.count("|") >= 2:
@@ -356,7 +351,6 @@ def _set_cell_shading(cell, fill_hex: str) -> None:
     for child in list(tcPr):
         if child.tag.endswith("shd"):
             tcPr.remove(child)
-    from docx.oxml import parse_xml
     shd = parse_xml(f'<w:shd xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:fill="{fill_hex}"/>')
     tcPr.append(shd)
 
@@ -366,7 +360,6 @@ def _set_cell_margins(cell, top: int = 90, bottom: int = 90, left: int = 130, ri
     for child in list(tcPr):
         if child.tag.endswith("tcMar"):
             tcPr.remove(child)
-    from docx.oxml import parse_xml
     tcMar = parse_xml(
         f'<w:tcMar xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
         f'<w:top w:w="{top}" w:type="dxa"/>'
@@ -379,8 +372,6 @@ def _set_cell_margins(cell, top: int = 90, bottom: int = 90, left: int = 130, ri
 
 
 def build_plan_docx(title_text: str, plan_body: str) -> bytes:
-    from docx.shared import Pt, RGBColor
-
     doc = DocxDocument()
     normal_style = doc.styles["Normal"]
     normal_style.font.name = "Calibri"
@@ -432,7 +423,6 @@ def build_plan_docx(title_text: str, plan_body: str) -> bytes:
                         p = cell_obj.paragraphs[0]
                         p.paragraph_format.space_before = Pt(1)
                         p.paragraph_format.space_after = Pt(2)
-                        # Ұяшық ішіндегі <br> немесе жаңа жолдарды өңдеу
                         cell_lines = re.split(r"<br\s*/?>|\n", cell_val)
                         for idx_cl, cl in enumerate(cell_lines):
                             if idx_cl > 0:
@@ -1379,5 +1369,3 @@ async def delete_item(request: Request, item_id: str, category: str = Form("own_
         supabase.table("portfolio_items").delete().eq("id", item_id).eq("user_id", user["id"]).execute()
 
     return RedirectResponse(url=f"/?category={category}", status_code=303)
-Объяснить
-Выполняю анализ
