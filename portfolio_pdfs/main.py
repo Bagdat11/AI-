@@ -15,7 +15,7 @@ import httpx
 from docx import Document as DocxDocument
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from jinja2 import TemplateNotFound
 from starlette.middleware.sessions import SessionMiddleware
@@ -27,7 +27,18 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
 SESSION_SECRET = os.getenv("SESSION_SECRET", "dev-secret-key")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
-CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5").strip() or "claude-sonnet-5-5"
+ENV_CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "").strip()
+
+MODEL_CANDIDATES = [
+    m
+    for m in [
+        ENV_CLAUDE_MODEL,
+        "claude-sonnet-4-5-20250929",
+        "claude-haiku-4-5-20251001",
+        "claude-opus-4-5-20251101",
+    ]
+    if m
+]
 
 if not SUPABASE_URL or not SUPABASE_KEY:
     raise RuntimeError(".env файлында SUPABASE_URL немесе SUPABASE_KEY көрсетілмеген")
@@ -97,7 +108,7 @@ TRANSLATIONS = {
         "empty_desc": "Жоғарыдағы форма арқылы алғашқы құжатты немесе жетістікті қосыңыз.",
         "logout_title": "Жүйеден шығу",
         "ai_title": "130-бұйрық бойынша тәрбие сабағының жоспары",
-        "ai_subtitle": "PDF немесе Word (.docx) файл жүктеңіз — Claude API құжатты талдап, 130-бұйрық талаптарына сай тәрбие сабағының жоспарын қатесіз толтырып береді",
+        "ai_subtitle": "PDF немесе Word (.docx) файл жүктеңіз — AI құжатты талдап, 130-бұйрық талаптарына сай тәрбие сабағының жоспарын жасап, .docx етіп жүктеуге береді",
         "field_topic": "Тәрбие сабағының тақырыбы",
         "placeholder_topic": "Мысалы: Адалдық — ар тазалығы",
         "field_group": "Топ / Курс",
@@ -106,6 +117,7 @@ TRANSLATIONS = {
         "placeholder_lesson_time": "Мысалы: 27.11.2026, 45 минут",
         "ai_placeholder": "Қосымша мәлімет немесе нұсқау (мысалы: ескертпе, формат немесе арнайы тапсырма)...",
         "ai_btn": "130-бұйрық жоспарын жасау",
+        "ai_download_btn": "Word (.docx) жүктеу",
         "ai_answer_label": "Дайын 130-бұйрық жоспары:",
         "ai_missing_key": "Render Environment немесе .env файлында ANTHROPIC_API_KEY көрсетілмеген.",
         "ai_empty_prompt": "PDF/DOCX файл жүктеңіз немесе тақырып/нұсқау жазыңыз.",
@@ -195,7 +207,7 @@ TRANSLATIONS = {
         "empty_desc": "Добавьте первый документ или достижение через форму выше.",
         "logout_title": "Выйти из системы",
         "ai_title": "План воспитательного занятия по приказу №130",
-        "ai_subtitle": "Загрузите PDF или Word (.docx) файл — Claude API проанализирует документ и без ошибок заполнит план воспитательного занятия по приказу №130",
+        "ai_subtitle": "Загрузите PDF или Word (.docx) файл — ИИ проанализирует документ, составит план по №130 и даст скачать в формате .docx",
         "field_topic": "Тема воспитательного занятия",
         "placeholder_topic": "Например: Честность — чистота совести",
         "field_group": "Группа / Курс",
@@ -204,6 +216,7 @@ TRANSLATIONS = {
         "placeholder_lesson_time": "Например: 27.11.2026, 45 минут",
         "ai_placeholder": "Дополнительные данные или инструкция (например: примечание, формат или особое задание)...",
         "ai_btn": "Сформировать план по №130",
+        "ai_download_btn": "Скачать Word (.docx)",
         "ai_answer_label": "Готовый план по приказу №130:",
         "ai_missing_key": "В Environment на Render или в файле .env не указан ANTHROPIC_API_KEY.",
         "ai_empty_prompt": "Загрузите PDF/DOCX файл или укажите тему/инструкцию.",
@@ -278,6 +291,61 @@ def extract_docx_text(file_bytes: bytes) -> str:
             if cells:
                 parts.append(" | ".join(cells))
     return "\n".join(parts)
+
+
+def build_plan_docx(title_text: str, plan_body: str) -> bytes:
+    doc = DocxDocument()
+    heading = doc.add_heading(title_text or "Тәрбие сабағының жоспары (№130 бұйрық)", level=1)
+    if heading.runs:
+        heading.runs[0].bold = True
+
+    for raw_line in plan_body.splitlines():
+        line = raw_line.strip()
+        if not line:
+            doc.add_paragraph("")
+            continue
+        clean_line = line.lstrip("#* ").rstrip("*")
+        if re.match(r"^(\d+[\).\s]+|[А-ЯӘІҢҒҮҰҚӨҺ]\.\s+)", clean_line) and len(clean_line) < 110:
+            p = doc.add_paragraph()
+            run = p.add_run(clean_line)
+            run.bold = True
+        else:
+            doc.add_paragraph(clean_line)
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def generate_with_claude(system_prompt: str, content_blocks: list) -> str:
+    if not claude_client:
+        raise RuntimeError("ANTHROPIC_API_KEY көрсетілмеген")
+
+    last_exc: Optional[Exception] = None
+    for model_name in MODEL_CANDIDATES:
+        try:
+            message = claude_client.messages.create(
+                model=model_name,
+                max_tokens=4096,
+                system=system_prompt,
+                messages=[{"role": "user", "content": content_blocks}],
+            )
+            answer_parts = [
+                block.text
+                for block in message.content
+                if getattr(block, "type", None) == "text" and getattr(block, "text", None)
+            ]
+            result_text = "\n".join(answer_parts).strip()
+            if result_text:
+                return result_text
+        except Exception as exc:
+            last_exc = exc
+            if "404" in str(exc) or "not_found_error" in str(exc):
+                continue
+            raise
+
+    raise last_exc or RuntimeError("Белсенді Claude үлгісі табылмады")
 
 
 def get_lang(request: Request) -> str:
@@ -553,9 +621,10 @@ async def index(request: Request, category: str = "own_achievements", view: str 
         if cat in counts:
             counts[cat] += 1
 
-    ai_response = request.session.pop("ai_response", None)
+    ai_response = request.session.get("ai_response")
+    ai_topic_saved = request.session.get("ai_topic_saved", "")
     ai_error = request.session.pop("ai_error", None)
-    ai_prompt = request.session.pop("ai_prompt", "")
+    ai_prompt = request.session.get("ai_prompt", "")
     avatar_error = request.session.pop("avatar_error", None)
     test_error = request.session.pop("test_error", None)
     item_error = request.session.pop("item_error", None)
@@ -577,6 +646,7 @@ async def index(request: Request, category: str = "own_achievements", view: str 
             "items": items_res.data or [],
             "counts": counts,
             "ai_response": ai_response,
+            "ai_topic_saved": ai_topic_saved,
             "ai_error": ai_error,
             "ai_prompt": ai_prompt,
             "avatar_error": avatar_error,
@@ -750,6 +820,7 @@ async def ask_ai(
     clean_time = lesson_time.strip()
 
     request.session["ai_prompt"] = clean_prompt
+    request.session["ai_topic_saved"] = clean_topic
 
     doc_bytes: Optional[bytes] = None
     doc_filename = ""
@@ -819,39 +890,59 @@ async def ask_ai(
                     },
                 }
             )
-        elif doc_ext in (".docx", ".doc"):
+        elif doc_ext == ".docx":
             try:
                 extracted = extract_docx_text(doc_bytes)
             except Exception as exc:
-                request.session["ai_error"] = f"Word құжатты оқу қатесі: {exc}"
+                request.session["ai_error"] = f"DOCX құжатты оқу қатесі: {exc}"
                 return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
-            user_text = f"{user_text}\n\nЖүктелген Word құжат мәтіні:\n{extracted[:40000]}"
+            user_text = f"{user_text}\n\nЖүктелген Word (.docx) құжат мәтіні:\n{extracted[:40000]}"
+        elif doc_ext == ".doc":
+            request.session["ai_error"] = (
+                "Ескі .doc форматы тікелей оқылмайды. Файлды Word-та ашып, "
+                "«Документ Word (*.docx)» ретінде сақтап қайта жүктеңіз."
+            )
+            return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
         elif doc_ext == ".txt":
             text_val = doc_bytes.decode("utf-8", errors="replace")
             user_text = f"{user_text}\n\nЖүктелген құжат мәтіні:\n{text_val[:40000]}"
         else:
-            request.session["ai_error"] = "Тәрбие жоспары үшін PDF немесе Word (.docx) файлын жүктеңіз."
+            request.session["ai_error"] = "Тәрбие жоспары үшін PDF немесе DOCX (.docx) файлын жүктеңіз."
             return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
 
     content_blocks.append({"type": "text", "text": user_text})
 
     try:
-        message = claude_client.messages.create(
-            model=CLAUDE_MODEL,
-            max_tokens=4096,
-            system=system_prompt,
-            messages=[{"role": "user", "content": content_blocks}],
-        )
-        answer_parts = [
-            block.text
-            for block in message.content
-            if getattr(block, "type", None) == "text" and getattr(block, "text", None)
-        ]
-        request.session["ai_response"] = "\n".join(answer_parts).strip()
+        answer = generate_with_claude(system_prompt, content_blocks)
+        request.session["ai_response"] = answer
     except Exception as exc:
         request.session["ai_error"] = f"{t['ai_error']} {exc}"
 
     return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
+
+
+@app.get("/ai/download-docx")
+async def download_ai_plan_docx(request: Request):
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+
+    plan_text = (request.session.get("ai_response") or "").strip()
+    if not plan_text:
+        return HTMLResponse("<h3>Алдымен тәрбие сабағының жоспарын жасаңыз</h3>", status_code=400)
+
+    topic_label = (request.session.get("ai_topic_saved") or "").strip()
+    doc_title = f"Тәрбие сабағының жоспары — {topic_label}" if topic_label else "Тәрбие сабағының жоспары (№130 бұйрық)"
+    docx_bytes = build_plan_docx(doc_title, plan_text)
+
+    safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", topic_label)[:30].strip("_") or "tarbie_zhospary_130"
+    filename = f"{safe_slug}.docx"
+
+    return StreamingResponse(
+        io.BytesIO(docx_bytes),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/login", response_class=HTMLResponse)
