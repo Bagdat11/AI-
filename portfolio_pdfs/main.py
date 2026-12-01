@@ -293,20 +293,21 @@ def extract_docx_structure_and_text(file_bytes: bytes) -> tuple[str, list[list[s
     template_tables: list[list[str]] = []
 
     for p in doc.paragraphs:
-        if p.text.strip():
-            parts.append(p.text.strip())
+        txt = re.sub(r"\s+", " ", p.text).strip()
+        if txt:
+            parts.append(txt)
 
     for t_idx, table in enumerate(doc.tables, start=1):
         t_lines: list[str] = [f"[Кесте {t_idx}]"]
-        headers: list[str] = []
         for r_idx, row in enumerate(table.rows):
             cells = [re.sub(r"\s+", " ", c.text).strip() for c in row.cells]
             if any(cells):
-                if r_idx == 0 and len(cells) >= 2:
-                    headers = cells
-                t_lines.append(" | ".join(cells))
-        if headers:
-            template_tables.append(headers)
+                line_str = " | ".join(cells)
+                t_lines.append(line_str)
+                joined_low = " ".join(c.lower() for c in cells)
+                if len(cells) >= 2 and not joined_low.startswith("бөлім:"):
+                    if not template_tables or len(cells) > len(template_tables[-1]):
+                        template_tables.append(cells)
         if len(t_lines) > 1:
             parts.append("\n".join(t_lines))
 
@@ -365,7 +366,6 @@ def _write_table_to_doc(doc, rows: list[list[str]], forced_header: Optional[list
     if forced_header and len(forced_header) >= 2:
         first_row_lower = " ".join(c.lower() for c in prepared_rows[0])
         hdr_lower = " ".join(c.lower() for c in forced_header)
-        # Егер бірінші қатар баған атаулары емес, мәлімет болса, үлгінің баған атауын алдына қоямыз
         if len(prepared_rows[0]) != len(forced_header) or (
             any(w in hdr_lower for w in ("кезең", "уақыт", "педагог", "оқушы"))
             and not any(w in first_row_lower for w in ("кезең", "уақыт", "педагог", "оқушы"))
@@ -378,18 +378,167 @@ def _write_table_to_doc(doc, rows: list[list[str]], forced_header: Optional[list
     table = doc.add_table(rows=len(prepared_rows), cols=col_count)
     table.style = "Table Grid"
     for r_i, r_vals in enumerate(prepared_rows):
+        non_empty_vals = [v.strip() for v in r_vals if v and v.strip()]
+        if len(non_empty_vals) == 1 and r_i > 0:
+            merged_cell = table.cell(r_i, 0)
+            for c_i in range(1, col_count):
+                merged_cell.merge(table.cell(r_i, c_i))
+            p = merged_cell.paragraphs[0]
+            run = p.add_run(non_empty_vals[0])
+            run.bold = True
+            continue
+
         for c_i in range(col_count):
             val = r_vals[c_i] if c_i < len(r_vals) else ""
             cell = table.cell(r_i, c_i)
             p = cell.paragraphs[0]
-            parts = re.split(r"<br\s*/?>|\n", val)
+            parts = [seg.strip() for seg in re.split(r"<br\s*/?>|\n", val) if seg.strip()]
+            if not parts:
+                parts = [""]
             for p_i, part in enumerate(parts):
                 if p_i > 0:
                     p = cell.add_paragraph()
-                run = p.add_run(part.strip())
+                run = p.add_run(part)
                 if r_i == 0:
                     run.bold = True
     doc.add_paragraph("")
+
+
+
+LAST_TEMPLATE_DOCS: dict[str, bytes] = {}
+
+
+def _clean_cell_text(raw: str) -> str:
+    s = re.sub(r"<td[^>]*>", "", raw, flags=re.IGNORECASE)
+    s = re.sub(r"</td[^>]*>", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.IGNORECASE)
+    s = re.sub(r"\*\*(.*?)\*\*", r"\1", s)
+    s = re.sub(r"__(.*?)__", r"\1", s)
+    s = s.replace("`", "").strip()
+    return s
+
+
+def _parse_markdown_tables(md_text: str) -> list[list[list[str]]]:
+    tables_out: list[list[list[str]]] = []
+    lines = md_text.splitlines()
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i].strip()
+        if _is_md_table_row(line) and not _is_md_separator_row(line):
+            rows: list[list[str]] = []
+            while i < n:
+                cur = lines[i].strip()
+                if not cur:
+                    i += 1
+                    continue
+                if _is_md_table_row(cur):
+                    if not _is_md_separator_row(cur):
+                        cells = [_clean_cell_text(c) for c in _split_md_table_cells(cur)]
+                        if any(cells):
+                            rows.append(cells)
+                    i += 1
+                    continue
+                break
+            if rows:
+                tables_out.append(rows)
+            continue
+        i += 1
+    return tables_out
+
+
+def _populate_template_docx(template_bytes: bytes, title_text: str, plan_body: str) -> bytes:
+    """
+    Пайдаланушы жіберген DOCX үлгідегі кестелердің құрылымын және ұяшықтарын өзгертпей,
+    мәтіндерін таза қазақша жаңа жоспар мазмұнымен толтырады.
+    """
+    doc = DocxDocument(io.BytesIO(template_bytes))
+    generated_tables = _parse_markdown_tables(plan_body)
+
+    gen_main_rows: list[list[str]] = []
+    for tbl in generated_tables:
+        if tbl and max(len(r) for r in tbl) >= 4:
+            for r in tbl[1:]:
+                if len(r) >= 2 and not all(not x for x in r):
+                    gen_main_rows.append(r)
+
+    gen_meta_pairs: dict[str, str] = {}
+    for tbl in generated_tables:
+        for r in tbl:
+            if len(r) == 2 and r[0] and r[1]:
+                gen_meta_pairs[r[0].lower()] = r[1]
+
+    for t_idx, table in enumerate(doc.tables):
+        row_count = len(table.rows)
+        col_count = len(table.columns)
+
+        if col_count >= 4 and row_count >= 2:
+            expected_headers = ["Сабақтың кезеңі / уақыты", "Педагогтің әрекеті", "Оқушының әрекеті", "Бағалау", "Ресурстар"]
+            for c_i in range(col_count):
+                hdr_cell = table.cell(0, c_i)
+                cur_h = _clean_cell_text(hdr_cell.text)
+                if not cur_h or "<td" in hdr_cell.text.lower():
+                    hdr_cell.text = expected_headers[c_i] if c_i < len(expected_headers) else f"Баған {c_i + 1}"
+                else:
+                    hdr_cell.text = cur_h
+
+            target_row_indices = [r_i for r_i in range(1, row_count) if not _clean_cell_text(table.cell(r_i, 0).text).startswith("Бөлім:")]
+            if not target_row_indices:
+                target_row_indices = list(range(1, row_count))
+
+            for idx_pos, r_i in enumerate(target_row_indices):
+                if idx_pos >= len(gen_main_rows):
+                    break
+                src_r = gen_main_rows[idx_pos]
+                for c_i in range(col_count):
+                    val = src_r[c_i] if c_i < len(src_r) else ""
+                    cell = table.cell(r_i, c_i)
+                    cell.text = val
+        else:
+            for r_i in range(row_count):
+                row_obj = table.rows[r_i]
+                for c_i in range(len(row_obj.cells)):
+                    cell = row_obj.cells[c_i]
+                    raw_txt = cell.text
+                    cleaned = _clean_cell_text(raw_txt)
+                    low_c = cleaned.lower()
+
+                    if "<td" in raw_txt.lower():
+                        cell.text = ""
+                        continue
+
+                    if "тақырыбы" in low_c and c_i + 1 < len(row_obj.cells):
+                        next_c = row_obj.cells[c_i + 1]
+                        if title_text:
+                            clean_t = re.sub(r"^Тәрбие сабағының жоспары\s*[—–-]\s*", "", _clean_cell_text(title_text)).strip()
+                            next_c.text = clean_t
+                    elif "күні" in low_c and c_i + 1 < len(row_obj.cells):
+                        for k, v in gen_meta_pairs.items():
+                            if "күн" in k or "уақыт" in k:
+                                row_obj.cells[c_i + 1].text = v
+                                break
+                    elif "аты-жөні" in low_c and c_i + 1 < len(row_obj.cells):
+                        for k, v in gen_meta_pairs.items():
+                            if "оқытушы" in k or "педагог" in k or "аты-жөні" in k:
+                                row_obj.cells[c_i + 1].text = v
+                                break
+                    elif "сынып" in low_c or "топ" in low_c:
+                        for k, v in gen_meta_pairs.items():
+                            if "топ" in k or "курс" in k:
+                                if c_i + 1 < len(row_obj.cells) and not _clean_cell_text(row_obj.cells[c_i + 1].text):
+                                    row_obj.cells[c_i + 1].text = v
+                                break
+                    else:
+                        cell.text = cleaned
+
+    for p in doc.paragraphs:
+        if "<td" in p.text.lower():
+            p.text = _clean_cell_text(p.text)
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
 
 
 def build_plan_docx(title_text: str, plan_body: str, template_headers: Optional[list[list[str]]] = None) -> bytes:
@@ -425,8 +574,6 @@ def build_plan_docx(title_text: str, plan_body: str, template_headers: Optional[
                             merged_rows.append(cells)
                     i += 1
                     continue
-                # Бөлім тақырыптары (Кіріспе, Негізгі бөлім, Қорытынды) бөлек кесте жасамай,
-                # бір кестенің ішіндегі тақырып жолы болып жазылады
                 clean_hdr = _strip_md(re.sub(r"^#{1,6}\s*", "", cur)).strip()
                 if merged_rows and re.match(
                     r"^(I|II|III|IV|V)\.\s+|^(КІРІСПЕ|НЕГІЗГІ|ҚОРЫТЫНДЫ|РЕФЛЕКСИЯ)",
@@ -437,7 +584,13 @@ def build_plan_docx(title_text: str, plan_body: str, template_headers: Optional[
                     i += 1
                     continue
                 break
-            _write_table_to_doc(doc, merged_rows, template_headers[0] if template_headers else None)
+            matched_hdr = None
+            if template_headers and merged_rows:
+                row_cols = max(len(r) for r in merged_rows)
+                same_col_hdrs = [h for h in template_headers if len(h) == row_cols]
+                if same_col_hdrs:
+                    matched_hdr = same_col_hdrs[-1]
+            _write_table_to_doc(doc, merged_rows, matched_hdr)
             continue
 
         clean = _strip_md(re.sub(r"^#{1,6}\s*", "", line)).strip()
@@ -1034,17 +1187,11 @@ async def ask_ai(
 
     system_prompt = (
         "Сен колледж оқытушысы мен кураторына арналған тәжірибелі әдіскерсің. "
-        "Міндетің: берілген ТАҚЫРЫПҚА толық сай, №130 бұйрық талаптарына сәйкес толық әрі сауатты **Тәрбие сабағының жоспарын** құрастыру. "
-        "Егер файл үлгі/құрылым ретінде тіркелсе, тек құрылымын басшылыққа ал, бірақ жаңа берілген тақырыпқа толық бейімдеп жаз. "
-        "Басқа тақырыптағы сөздер мен мысалдарды араластырма, жасанды немесе мағынасыз сөз тіркестерін қолданба. "
-        "Жалпы мәліметтерді, ресурстарды және сабақтың барысын міндетті түрде Markdown кесте (`| ... |` және `| --- | --- |`) түрінде жаз. "
-        "Кесте ішінде жаңа жол қажет болса `<br>` қолдан, бірақ кестенің бір қатарын бірнеше бөлек жолға бөлме. "
-        "Жоспар құрылымында мына бөлімдер толық аяқталып жазылсын:\n"
-        "1. Жалпы мәліметтер (2 бағанды кесте: Параметр | Мәлімет).\n"
-        "2. Тәрбие сабағының мақсаты мен міндеттері.\n"
-        "3. Күтілетін нәтижелер.\n"
-        "4. Қажетті ресурстар мен көрнекіліктер (кесте түрінде: Ресурс түрі | Атауы | Мақсаты).\n"
-        "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім / тапсырмалар, Қорытынды және рефлексия — кесте түрінде: Кезеңі | Уақыты | Педагогтің әрекеті | Оқушының әрекеті | Ресурстар мен бағалау).\n"
+        "Міндетің: берілген ТАҚЫРЫПҚА толық сай, №130 бұйрық талаптарына сәйкес толық, түсінікті әрі сауатты **Тәрбие сабағының жоспарын** құрастыру. "
+        "Егер файл үлгі/құрылым ретінде тіркелсе, сол үлгідегі кесте бағандарын және құрылымын ӨЗГЕРТПЕЙ сақта, тек мазмұнын жаңа тақырып пен топ/уақыт деректеріне сай толтыр. "
+        "ҚАТАҢ ЕРЕЖЕ: Мәтінде мағынасыз немесе бұзылған сөздерді ('өндіктіктіге', 'өндіктіктік', 'ой түндіктіктік', 'белбеулі тақта', 'пожалуйста', 'қайша' т.б.) ҚОЛДАНБА. Барлық сөйлемдер грамматикалық жағынан дұрыс, нақты және табиғи қазақ тілінде жазылсын. "
+        "Сабақтың барысы кестесінде Кіріспе, Негізгі бөлім (І, ІІ, ІІІ кезеңдер) және Қорытынды / Рефлексия толық әрі үзілмей жазылсын. "
+        "Кестелерді нақты Markdown кесте (`| ... |` және `| --- | --- |`) түрінде құрастыр; ұяшық ішіндегі жол бөлуге `<br>` қолдан, бір кесте қатарын бөлшектеме. "
         f"Оқытушы: {user_obj.get('full_name', '')}, пәні/модулі: {user_obj.get('subject', '')}, бөлім: {section_name}. "
         f"{lang_rule}"
     )
@@ -1125,6 +1272,8 @@ async def ask_ai(
         "text": answer,
         "headers": json.dumps(tpl_tables, ensure_ascii=False) if doc_ext == ".docx" and "tpl_tables" in locals() else "[]",
     }
+    if doc_bytes and doc_ext == ".docx":
+        LAST_TEMPLATE_DOCS[token] = doc_bytes
     return render_direct_ai_result_page(clean_topic, answer, "", category, token)
 
 
@@ -1153,7 +1302,11 @@ async def download_ai_plan_docx(request: Request, token: str = ""):
         except Exception:
             tpl_hdrs = []
     try:
-        docx_bytes = build_plan_docx(doc_title, plan_text, tpl_hdrs)
+        tpl_bytes = LAST_TEMPLATE_DOCS.get(token) if token else None
+        if tpl_bytes:
+            docx_bytes = _populate_template_docx(tpl_bytes, doc_title, plan_text)
+        else:
+            docx_bytes = build_plan_docx(doc_title, plan_text, tpl_hdrs)
     except Exception as exc:
         return HTMLResponse(
             f"<h3>DOCX құжатты жинау қатесі:</h3><pre>{html.escape(str(exc))}</pre>",
