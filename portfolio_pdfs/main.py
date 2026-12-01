@@ -1,3 +1,8 @@
+
+
+
+Значок PY-файла
+main_v2
 import base64
 import html
 import io
@@ -13,8 +18,6 @@ import anthropic
 import bcrypt
 import httpx
 from docx import Document as DocxDocument
-from docx.oxml import parse_xml
-from docx.shared import Pt, RGBColor
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
@@ -47,7 +50,7 @@ if not SUPABASE_URL or not SUPABASE_KEY:
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 claude_client = (
-    anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=120.0)
+    anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=90.0)
     if ANTHROPIC_API_KEY
     else None
 )
@@ -324,12 +327,9 @@ def _is_md_table_row(line: str) -> bool:
     s = line.strip()
     if not s or "|" not in s:
         return False
-    # Кесте қатары кемінде 2 бағаннан тұруы керек және ішінде ұзын тапсырма мәтіні болмауы тиіс
-    if len(s) > 450:
-        return False
     if s.startswith("|") and s.endswith("|") and s.count("|") >= 2:
         return True
-    if not s.startswith("|") and s.count("|") >= 2:
+    if not s.startswith("|") and s.count("|") >= 1:
         return True
     return False
 
@@ -374,6 +374,84 @@ def _set_cell_margins(cell, top: int = 85, bottom: int = 85, left: int = 120, ri
     tcPr.append(tcMar)
 
 
+def _is_lesson_part_header(text: str) -> bool:
+    t_clean = _strip_md(re.sub(r"^#{1,6}\s*", "", text)).strip()
+    return bool(
+        re.match(
+            r"^(I|II|III|IV|V)\.\s+.*(БӨЛІМ|РЕФЛЕКСИЯ|ҚОРЫТЫНДЫ|КІРІСПЕ|НЕГІЗГІ)",
+            t_clean,
+            flags=re.IGNORECASE,
+        )
+        or re.match(
+            r"^(КІРІСПЕ\s+БӨЛІМ|НЕГІЗГІ\s+БӨЛІМ|ҚОРЫТЫНДЫ\s+ЖӘНЕ\s+РЕФЛЕКСИЯ|ҚОРЫТЫНДЫ\s+БӨЛІМ)",
+            t_clean,
+            flags=re.IGNORECASE,
+        )
+    )
+
+
+def _render_single_docx_table(doc, table_rows: list[list[str]]) -> None:
+    if not table_rows:
+        return
+    col_count = max(len(r) for r in table_rows)
+    word_table = doc.add_table(rows=len(table_rows), cols=col_count)
+    word_table.style = "Table Grid"
+
+    header_row_idx = 0
+    for idx_r, r_data in enumerate(table_rows):
+        non_empty_cells = [c for c in r_data if c.strip()]
+        if len(non_empty_cells) >= 2:
+            header_row_idx = idx_r
+            break
+
+    for r_idx, r_data in enumerate(table_rows):
+        non_empty_cells = [c for c in r_data if c.strip()]
+        is_merged_subbanner = (
+            r_idx > header_row_idx
+            and len(non_empty_cells) == 1
+            and col_count > 1
+        )
+
+        if is_merged_subbanner:
+            merged_cell = word_table.cell(r_idx, 0)
+            for c_merge in range(1, col_count):
+                merged_cell.merge(word_table.cell(r_idx, c_merge))
+            _set_cell_margins(merged_cell)
+            _set_cell_shading(merged_cell, "DBEAFE")
+            p = merged_cell.paragraphs[0]
+            p.paragraph_format.space_before = Pt(2)
+            p.paragraph_format.space_after = Pt(2)
+            run = p.add_run(non_empty_cells[0].strip())
+            run.bold = True
+            run.font.size = Pt(10.5)
+            continue
+
+        for c_idx in range(col_count):
+            cell_val = r_data[c_idx] if c_idx < len(r_data) else ""
+            cell_obj = word_table.cell(r_idx, c_idx)
+            _set_cell_margins(cell_obj)
+            if r_idx == header_row_idx:
+                _set_cell_shading(cell_obj, "E2E8F0")
+            elif r_idx % 2 == 0:
+                _set_cell_shading(cell_obj, "F8FAFC")
+
+            p = cell_obj.paragraphs[0]
+            p.paragraph_format.space_before = Pt(1)
+            p.paragraph_format.space_after = Pt(2)
+            cell_lines = re.split(r"<br\s*/?>|\n", cell_val)
+            for idx_cl, cl in enumerate(cell_lines):
+                if idx_cl > 0:
+                    p = cell_obj.add_paragraph()
+                    p.paragraph_format.space_before = Pt(1)
+                    p.paragraph_format.space_after = Pt(2)
+                run = p.add_run(cl.strip())
+                run.font.size = Pt(10.5)
+                if r_idx == header_row_idx:
+                    run.bold = True
+
+    doc.add_paragraph("")
+
+
 def build_plan_docx(title_text: str, plan_body: str) -> bytes:
     doc = DocxDocument()
     normal_style = doc.styles["Normal"]
@@ -400,43 +478,39 @@ def build_plan_docx(title_text: str, plan_body: str) -> bytes:
             continue
 
         if _is_md_table_row(stripped) and not _is_md_separator_row(stripped):
-            table_rows: list[list[str]] = []
-            while i < n and _is_md_table_row(lines[i].strip()):
-                row_str = lines[i].strip()
-                if not _is_md_separator_row(row_str):
-                    cells = _split_md_table_cells(row_str)
-                    if any(cells):
-                        table_rows.append(cells)
-                i += 1
+            combined_rows: list[list[str]] = []
 
-            if table_rows:
-                col_count = max(len(r) for r in table_rows)
-                word_table = doc.add_table(rows=len(table_rows), cols=col_count)
-                word_table.style = "Table Grid"
-                for r_idx, r_data in enumerate(table_rows):
-                    for c_idx in range(col_count):
-                        cell_val = r_data[c_idx] if c_idx < len(r_data) else ""
-                        cell_obj = word_table.cell(r_idx, c_idx)
-                        _set_cell_margins(cell_obj)
-                        if r_idx == 0:
-                            _set_cell_shading(cell_obj, "E2E8F0")
-                        elif r_idx % 2 == 0:
-                            _set_cell_shading(cell_obj, "F8FAFC")
+            while i < n:
+                cur_line = lines[i].strip()
+                if not cur_line or re.match(r"^(-{3,}|\*{3,}|_{3,})$", cur_line):
+                    i += 1
+                    continue
 
-                        p = cell_obj.paragraphs[0]
-                        p.paragraph_format.space_before = Pt(1)
-                        p.paragraph_format.space_after = Pt(2)
-                        cell_lines = re.split(r"<br\s*/?>|\n", cell_val)
-                        for idx_cl, cl in enumerate(cell_lines):
-                            if idx_cl > 0:
-                                p = cell_obj.add_paragraph()
-                                p.paragraph_format.space_before = Pt(1)
-                                p.paragraph_format.space_after = Pt(2)
-                            run = p.add_run(cl.strip())
-                            run.font.size = Pt(10.5)
-                            if r_idx == 0:
-                                run.bold = True
-                doc.add_paragraph("")
+                if _is_md_table_row(cur_line):
+                    if not _is_md_separator_row(cur_line):
+                        cells = _split_md_table_cells(cur_line)
+                        if any(cells):
+                            # Егер келесі кесте жолы бағандар саны бірдей жаңа кесте тақырыбы болса (мысалы, Кезеңі | Уақыты ...)
+                            if (
+                                combined_rows
+                                and len(cells) >= 3
+                                and any(k in " ".join(cells).lower() for k in ("кезеңі", "уақыты", "педагог", "оқушы"))
+                            ):
+                                pass
+                            else:
+                                combined_rows.append(cells)
+                    i += 1
+                    continue
+
+                if _is_lesson_part_header(cur_line) and combined_rows:
+                    part_title = _strip_md(re.sub(r"^#{1,6}\s*", "", cur_line)).strip()
+                    combined_rows.append([part_title])
+                    i += 1
+                    continue
+
+                break
+
+            _render_single_docx_table(doc, combined_rows)
             continue
 
         clean_line = _strip_md(re.sub(r"^#{1,6}\s*", "", stripped).strip())
@@ -479,7 +553,7 @@ def generate_with_claude(system_prompt: str, content_blocks: list) -> str:
         try:
             message = claude_client.messages.create(
                 model=model_name,
-                max_tokens=8192,
+                max_tokens=4096,
                 system=system_prompt,
                 messages=[{"role": "user", "content": content_blocks}],
             )
@@ -1050,15 +1124,14 @@ async def ask_ai(
         "Міндетің: берілген ТАҚЫРЫПҚА толық сай, №130 бұйрық талаптарына сәйкес толық әрі сауатты **Тәрбие сабағының жоспарын** құрастыру. "
         "Егер файл үлгі/құрылым ретінде тіркелсе, тек құрылымын басшылыққа ал, бірақ жаңа берілген тақырыпқа толық бейімдеп жаз. "
         "Басқа тақырыптағы сөздер мен мысалдарды араластырма, жасанды немесе мағынасыз сөз тіркестерін қолданба. "
-        "Кестелерді тек нақты кестелік бөлімдерге ғана қолдан (1. Жалпы мәліметтер, 4. Қажетті ресурстар мен көрнекіліктер, 5. Сабақтың барысы). "
-        "Тапсырмалар мен кейстерді (1-тапсырма, 2-тапсырма, 3-тапсырма т.б.) `| ... |` кесте жолы етіп бастама — тапсырма сипаттамасын қарапайым мәтін немесе тізім түрінде жаз. "
-        "Әр кестенің қатары қысқа әрі нақты болсын, жоспарды соңына дейін (Қорытынды және рефлексия бөліміне дейін) толық аяқта.\n"
-        "Жоспар құрылымында мына бөлімдер толық жазылсын:\n"
+        "Жалпы мәліметтерді, ресурстарды және сабақтың барысын міндетті түрде Markdown кесте (`| ... |` және `| --- | --- |`) түрінде жаз. "
+        "Кесте ішінде жаңа жол қажет болса `<br>` қолдан, бірақ кестенің бір қатарын бірнеше бөлек жолға бөлме. "
+        "Жоспар құрылымында мына бөлімдер толық аяқталып жазылсын:\n"
         "1. Жалпы мәліметтер (2 бағанды кесте: Параметр | Мәлімет).\n"
         "2. Тәрбие сабағының мақсаты мен міндеттері.\n"
-        "3. Күтілетін нәтижелер (3 бағанды кесте: Білімі | Дағдысы | Құндылығы).\n"
-        "4. Қажетті ресурстар мен көрнекіліктер (3 бағанды кесте: Ресурс түрі | Атауы | Мақсаты).\n"
-        "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім, Қорытынды және рефлексия — әр бөлімде 5 бағанды кесте: Кезеңі | Уақыты | Педагогтің әрекеті | Оқушының әрекеті | Ресурстар мен бағалау).\n"
+        "3. Күтілетін нәтижелер.\n"
+        "4. Қажетті ресурстар мен көрнекіліктер (кесте түрінде: Ресурс түрі | Атауы | Мақсаты).\n"
+        "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім / тапсырмалар, Қорытынды және рефлексия — кесте түрінде: Кезеңі | Уақыты | Педагогтің әрекеті | Оқушының әрекеті | Ресурстар мен бағалау).\n"
         f"Оқытушы: {user_obj.get('full_name', '')}, пәні/модулі: {user_obj.get('subject', '')}, бөлім: {section_name}. "
         f"{lang_rule}"
     )
@@ -1375,3 +1448,7 @@ async def delete_item(request: Request, item_id: str, category: str = Form("own_
         supabase.table("portfolio_items").delete().eq("id", item_id).eq("user_id", user["id"]).execute()
 
     return RedirectResponse(url=f"/?category={category}", status_code=303)
+Заметка
+Выделить
+Объяснить
+Обработано и проанализировано в коде
