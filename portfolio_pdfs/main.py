@@ -13,6 +13,8 @@ import anthropic
 import bcrypt
 import httpx
 from docx import Document as DocxDocument
+from docx.oxml import parse_xml
+from docx.shared import Pt, RGBColor
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
@@ -285,18 +287,30 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 LAST_GENERATED_PLANS: dict[str, dict[str, str]] = {}
 
 
-def extract_docx_text(file_bytes: bytes) -> str:
+def extract_docx_structure_and_text(file_bytes: bytes) -> tuple[str, list[list[str]]]:
     doc = DocxDocument(io.BytesIO(file_bytes))
     parts: list[str] = []
+    template_tables: list[list[str]] = []
+
     for p in doc.paragraphs:
         if p.text.strip():
             parts.append(p.text.strip())
-    for table in doc.tables:
-        for row in table.rows:
-            cells = [c.text.strip() for c in row.cells if c.text.strip()]
-            if cells:
-                parts.append(" | ".join(cells))
-    return "\n".join(parts)
+
+    for t_idx, table in enumerate(doc.tables, start=1):
+        t_lines: list[str] = [f"[Кесте {t_idx}]"]
+        headers: list[str] = []
+        for r_idx, row in enumerate(table.rows):
+            cells = [re.sub(r"\s+", " ", c.text).strip() for c in row.cells]
+            if any(cells):
+                if r_idx == 0 and len(cells) >= 2:
+                    headers = cells
+                t_lines.append(" | ".join(cells))
+        if headers:
+            template_tables.append(headers)
+        if len(t_lines) > 1:
+            parts.append("\n".join(t_lines))
+
+    return "\n".join(parts), template_tables
 
 
 def _strip_md(text: str) -> str:
@@ -344,13 +358,26 @@ def _is_md_separator_row(line: str) -> bool:
     return all(re.match(r"^:?-{2,}:?$", p) for p in non_empty)
 
 
-def _write_table_to_doc(doc, rows: list[list[str]]) -> None:
+def _write_table_to_doc(doc, rows: list[list[str]], forced_header: Optional[list[str]] = None) -> None:
     if not rows:
         return
-    col_count = max(1, min(6, max(len(r) for r in rows)))
-    table = doc.add_table(rows=len(rows), cols=col_count)
+    prepared_rows = [list(r) for r in rows]
+    if forced_header and len(forced_header) >= 2:
+        first_row_lower = " ".join(c.lower() for c in prepared_rows[0])
+        hdr_lower = " ".join(c.lower() for c in forced_header)
+        # Егер бірінші қатар баған атаулары емес, мәлімет болса, үлгінің баған атауын алдына қоямыз
+        if len(prepared_rows[0]) != len(forced_header) or (
+            any(w in hdr_lower for w in ("кезең", "уақыт", "педагог", "оқушы"))
+            and not any(w in first_row_lower for w in ("кезең", "уақыт", "педагог", "оқушы"))
+        ):
+            prepared_rows.insert(0, list(forced_header))
+        else:
+            prepared_rows[0] = list(forced_header)
+
+    col_count = max(1, min(8, max(len(r) for r in prepared_rows)))
+    table = doc.add_table(rows=len(prepared_rows), cols=col_count)
     table.style = "Table Grid"
-    for r_i, r_vals in enumerate(rows):
+    for r_i, r_vals in enumerate(prepared_rows):
         for c_i in range(col_count):
             val = r_vals[c_i] if c_i < len(r_vals) else ""
             cell = table.cell(r_i, c_i)
@@ -365,7 +392,7 @@ def _write_table_to_doc(doc, rows: list[list[str]]) -> None:
     doc.add_paragraph("")
 
 
-def build_plan_docx(title_text: str, plan_body: str) -> bytes:
+def build_plan_docx(title_text: str, plan_body: str, template_headers: Optional[list[list[str]]] = None) -> bytes:
     doc = DocxDocument()
     heading = doc.add_heading(
         _strip_md(title_text) or "Тәрбие сабағының жоспары (№130 бұйрық)",
@@ -398,6 +425,8 @@ def build_plan_docx(title_text: str, plan_body: str) -> bytes:
                             merged_rows.append(cells)
                     i += 1
                     continue
+                # Бөлім тақырыптары (Кіріспе, Негізгі бөлім, Қорытынды) бөлек кесте жасамай,
+                # бір кестенің ішіндегі тақырып жолы болып жазылады
                 clean_hdr = _strip_md(re.sub(r"^#{1,6}\s*", "", cur)).strip()
                 if merged_rows and re.match(
                     r"^(I|II|III|IV|V)\.\s+|^(КІРІСПЕ|НЕГІЗГІ|ҚОРЫТЫНДЫ|РЕФЛЕКСИЯ)",
@@ -408,7 +437,7 @@ def build_plan_docx(title_text: str, plan_body: str) -> bytes:
                     i += 1
                     continue
                 break
-            _write_table_to_doc(doc, merged_rows)
+            _write_table_to_doc(doc, merged_rows, template_headers[0] if template_headers else None)
             continue
 
         clean = _strip_md(re.sub(r"^#{1,6}\s*", "", line)).strip()
@@ -1052,10 +1081,17 @@ async def ask_ai(
             )
         elif doc_ext == ".docx":
             try:
-                extracted = extract_docx_text(doc_bytes)
+                extracted, tpl_tables = extract_docx_structure_and_text(doc_bytes)
             except Exception as exc:
                 return render_direct_ai_result_page(clean_topic, "", f"DOCX құжатты оқу қатесі: {exc}", category, "")
-            user_text = f"{user_text}\n\nҚұрылымдық үлгі ретінде жүктелген Word (.docx) құжат мәтіні:\n{extracted[:25000]}"
+            if tpl_tables:
+                hdr_desc = "\n".join(f"- {' | '.join(h)}" for h in tpl_tables)
+                user_text = (
+                    f"{user_text}\n\nМАҢЫЗДЫ: Үлгі файлдағы кесте бағандарын ӨЗГЕРТПЕ, дәл осы бағандармен толтыр:\n{hdr_desc}"
+                    f"\n\nҚұрылымдық үлгі ретінде жүктелген Word (.docx) құжат мәтіні:\n{extracted[:25000]}"
+                )
+            else:
+                user_text = f"{user_text}\n\nҚұрылымдық үлгі ретінде жүктелген Word (.docx) құжат мәтіні:\n{extracted[:25000]}"
         elif doc_ext == ".doc":
             return render_direct_ai_result_page(
                 clean_topic,
@@ -1087,6 +1123,7 @@ async def ask_ai(
     LAST_GENERATED_PLANS[token] = {
         "topic": clean_topic,
         "text": answer,
+        "headers": json.dumps(tpl_tables, ensure_ascii=False) if doc_ext == ".docx" and "tpl_tables" in locals() else "[]",
     }
     return render_direct_ai_result_page(clean_topic, answer, "", category, token)
 
@@ -1109,8 +1146,14 @@ async def download_ai_plan_docx(request: Request, token: str = ""):
         if topic_label
         else "Тәрбие сабағының жоспары (№130 бұйрық)"
     )
+    tpl_hdrs: list[list[str]] = []
+    if plan_item and plan_item.get("headers"):
+        try:
+            tpl_hdrs = json.loads(plan_item["headers"])
+        except Exception:
+            tpl_hdrs = []
     try:
-        docx_bytes = build_plan_docx(doc_title, plan_text)
+        docx_bytes = build_plan_docx(doc_title, plan_text, tpl_hdrs)
     except Exception as exc:
         return HTMLResponse(
             f"<h3>DOCX құжатты жинау қатесі:</h3><pre>{html.escape(str(exc))}</pre>",
