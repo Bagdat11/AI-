@@ -10,6 +10,7 @@ from typing import Optional
 
 import anthropic
 import bcrypt
+import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -964,6 +965,48 @@ async def create_item(
     ).execute()
 
     return RedirectResponse(url=f"/?category={category}", status_code=303)
+
+
+@app.get("/doc/{item_id}")
+async def view_document(request: Request, item_id: str):
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+
+    res = (
+        supabase.table("portfolio_items")
+        .select("*")
+        .eq("id", item_id)
+        .eq("user_id", user["id"])
+        .execute()
+    )
+    if not res.data:
+        return HTMLResponse("<h3>Құжат табылмады</h3>", status_code=404)
+
+    item = res.data[0]
+    pdf_url = item.get("pdf_url") or ""
+    pdf_path = (item.get("pdf_path") or "").lower()
+
+    if not pdf_url:
+        return HTMLResponse("<h3>Файл тіркелмеген</h3>", status_code=404)
+
+    if pdf_path.endswith((".html", ".htm")):
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.get(pdf_url)
+                resp.raise_for_status()
+                raw_bytes = resp.content
+        except Exception as exc:
+            return HTMLResponse(f"<h3>HTML құжатты ашу қатесі: {html.escape(str(exc))}</h3>", status_code=502)
+
+        try:
+            html_content = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            html_content = raw_bytes.decode("cp1251", errors="replace")
+
+        return HTMLResponse(content=html_content, media_type="text/html; charset=utf-8")
+
+    return RedirectResponse(url=pdf_url, status_code=307)
 
 
 @app.post("/items/{item_id}/delete")
