@@ -344,193 +344,82 @@ def _is_md_separator_row(line: str) -> bool:
     return all(re.match(r"^:?-{2,}:?$", p) for p in non_empty)
 
 
-def _set_cell_shading(cell, fill_hex: str) -> None:
-    tcPr = cell._tc.get_or_add_tcPr()
-    for child in list(tcPr):
-        if child.tag.endswith("shd"):
-            tcPr.remove(child)
-    shd = parse_xml(f'<w:shd xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:fill="{fill_hex}"/>')
-    tcPr.append(shd)
-
-
-def _set_cell_margins(cell, top: int = 85, bottom: int = 85, left: int = 120, right: int = 120) -> None:
-    tcPr = cell._tc.get_or_add_tcPr()
-    for child in list(tcPr):
-        if child.tag.endswith("tcMar"):
-            tcPr.remove(child)
-    tcMar = parse_xml(
-        f'<w:tcMar xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-        f'<w:top w:w="{top}" w:type="dxa"/>'
-        f'<w:bottom w:w="{bottom}" w:type="dxa"/>'
-        f'<w:left w:w="{left}" w:type="dxa"/>'
-        f'<w:right w:w="{right}" w:type="dxa"/>'
-        f'</w:tcMar>'
-    )
-    tcPr.append(tcMar)
-
-
-def _is_lesson_part_header(text: str) -> bool:
-    t_clean = _strip_md(re.sub(r"^#{1,6}\s*", "", text)).strip()
-    return bool(
-        re.match(
-            r"^(I|II|III|IV|V)\.\s+.*(БӨЛІМ|РЕФЛЕКСИЯ|ҚОРЫТЫНДЫ|КІРІСПЕ|НЕГІЗГІ)",
-            t_clean,
-            flags=re.IGNORECASE,
-        )
-        or re.match(
-            r"^(КІРІСПЕ\s+БӨЛІМ|НЕГІЗГІ\s+БӨЛІМ|ҚОРЫТЫНДЫ\s+ЖӘНЕ\s+РЕФЛЕКСИЯ|ҚОРЫТЫНДЫ\s+БӨЛІМ)",
-            t_clean,
-            flags=re.IGNORECASE,
-        )
-    )
-
-
-def _render_single_docx_table(doc, table_rows: list[list[str]]) -> None:
-    if not table_rows:
+def _write_table_to_doc(doc, rows: list[list[str]]) -> None:
+    if not rows:
         return
-    col_count = max(len(r) for r in table_rows)
-    word_table = doc.add_table(rows=len(table_rows), cols=col_count)
-    word_table.style = "Table Grid"
-
-    header_row_idx = 0
-    for idx_r, r_data in enumerate(table_rows):
-        non_empty_cells = [c for c in r_data if c.strip()]
-        if len(non_empty_cells) >= 2:
-            header_row_idx = idx_r
-            break
-
-    for r_idx, r_data in enumerate(table_rows):
-        non_empty_cells = [c for c in r_data if c.strip()]
-        is_merged_subbanner = (
-            r_idx > header_row_idx
-            and len(non_empty_cells) == 1
-            and col_count > 1
-        )
-
-        if is_merged_subbanner:
-            merged_cell = word_table.cell(r_idx, 0)
-            for c_merge in range(1, col_count):
-                merged_cell.merge(word_table.cell(r_idx, c_merge))
-            _set_cell_margins(merged_cell)
-            _set_cell_shading(merged_cell, "DBEAFE")
-            p = merged_cell.paragraphs[0]
-            p.paragraph_format.space_before = Pt(2)
-            p.paragraph_format.space_after = Pt(2)
-            run = p.add_run(non_empty_cells[0].strip())
-            run.bold = True
-            run.font.size = Pt(10.5)
-            continue
-
-        for c_idx in range(col_count):
-            cell_val = r_data[c_idx] if c_idx < len(r_data) else ""
-            cell_obj = word_table.cell(r_idx, c_idx)
-            _set_cell_margins(cell_obj)
-            if r_idx == header_row_idx:
-                _set_cell_shading(cell_obj, "E2E8F0")
-            elif r_idx % 2 == 0:
-                _set_cell_shading(cell_obj, "F8FAFC")
-
-            p = cell_obj.paragraphs[0]
-            p.paragraph_format.space_before = Pt(1)
-            p.paragraph_format.space_after = Pt(2)
-            cell_lines = re.split(r"<br\s*/?>|\n", cell_val)
-            for idx_cl, cl in enumerate(cell_lines):
-                if idx_cl > 0:
-                    p = cell_obj.add_paragraph()
-                    p.paragraph_format.space_before = Pt(1)
-                    p.paragraph_format.space_after = Pt(2)
-                run = p.add_run(cl.strip())
-                run.font.size = Pt(10.5)
-                if r_idx == header_row_idx:
+    col_count = max(1, min(6, max(len(r) for r in rows)))
+    table = doc.add_table(rows=len(rows), cols=col_count)
+    table.style = "Table Grid"
+    for r_i, r_vals in enumerate(rows):
+        for c_i in range(col_count):
+            val = r_vals[c_i] if c_i < len(r_vals) else ""
+            cell = table.cell(r_i, c_i)
+            p = cell.paragraphs[0]
+            parts = re.split(r"<br\s*/?>|\n", val)
+            for p_i, part in enumerate(parts):
+                if p_i > 0:
+                    p = cell.add_paragraph()
+                run = p.add_run(part.strip())
+                if r_i == 0:
                     run.bold = True
-
     doc.add_paragraph("")
 
 
 def build_plan_docx(title_text: str, plan_body: str) -> bytes:
     doc = DocxDocument()
-    normal_style = doc.styles["Normal"]
-    normal_style.font.name = "Calibri"
-    normal_style.font.size = Pt(11)
-
     heading = doc.add_heading(
         _strip_md(title_text) or "Тәрбие сабағының жоспары (№130 бұйрық)",
         level=1,
     )
     if heading.runs:
         heading.runs[0].bold = True
-        heading.runs[0].font.color.rgb = RGBColor(0x1E, 0x3A, 0x8A)
 
     lines = plan_body.splitlines()
     i = 0
     n = len(lines)
 
     while i < n:
-        stripped = lines[i].strip()
-
-        if not stripped or re.match(r"^(-{3,}|\*{3,}|_{3,})$", stripped):
+        line = lines[i].strip()
+        if not line or re.match(r"^(-{3,}|\*{3,}|_{3,})$", line):
             i += 1
             continue
 
-        if _is_md_table_row(stripped) and not _is_md_separator_row(stripped):
-            combined_rows: list[list[str]] = []
-
+        if _is_md_table_row(line) and not _is_md_separator_row(line):
+            merged_rows: list[list[str]] = []
             while i < n:
-                cur_line = lines[i].strip()
-                if not cur_line or re.match(r"^(-{3,}|\*{3,}|_{3,})$", cur_line):
+                cur = lines[i].strip()
+                if not cur or re.match(r"^(-{3,}|\*{3,}|_{3,})$", cur):
                     i += 1
                     continue
-
-                if _is_md_table_row(cur_line):
-                    if not _is_md_separator_row(cur_line):
-                        cells = _split_md_table_cells(cur_line)
+                if _is_md_table_row(cur):
+                    if not _is_md_separator_row(cur):
+                        cells = _split_md_table_cells(cur)
                         if any(cells):
-                            # Егер келесі кесте жолы бағандар саны бірдей жаңа кесте тақырыбы болса (мысалы, Кезеңі | Уақыты ...)
-                            if (
-                                combined_rows
-                                and len(cells) >= 3
-                                and any(k in " ".join(cells).lower() for k in ("кезеңі", "уақыты", "педагог", "оқушы"))
-                            ):
-                                pass
-                            else:
-                                combined_rows.append(cells)
+                            merged_rows.append(cells)
                     i += 1
                     continue
-
-                if _is_lesson_part_header(cur_line) and combined_rows:
-                    part_title = _strip_md(re.sub(r"^#{1,6}\s*", "", cur_line)).strip()
-                    combined_rows.append([part_title])
+                clean_hdr = _strip_md(re.sub(r"^#{1,6}\s*", "", cur)).strip()
+                if merged_rows and re.match(
+                    r"^(I|II|III|IV|V)\.\s+|^(КІРІСПЕ|НЕГІЗГІ|ҚОРЫТЫНДЫ|РЕФЛЕКСИЯ)",
+                    clean_hdr,
+                    flags=re.IGNORECASE,
+                ):
+                    merged_rows.append([clean_hdr])
                     i += 1
                     continue
-
                 break
-
-            _render_single_docx_table(doc, combined_rows)
+            _write_table_to_doc(doc, merged_rows)
             continue
 
-        clean_line = _strip_md(re.sub(r"^#{1,6}\s*", "", stripped).strip())
-        if re.match(r"^(I|II|III|IV|V)\.\s+", clean_line) or (
-            re.match(r"^(\d+[\).\s]+|[А-ЯӘІҢҒҮҰҚӨҺA-Za-z]\.[\s]+)", clean_line) and len(clean_line) < 130
+        clean = _strip_md(re.sub(r"^#{1,6}\s*", "", line)).strip()
+        if re.match(r"^(I|II|III|IV|V)\.\s+", clean) or (
+            re.match(r"^(\d+[\).\s]+|[А-ЯӘІҢҒҮҰҚӨҺA-Za-z]\.[\s]+)", clean) and len(clean) < 130
         ):
             p = doc.add_paragraph()
-            p.paragraph_format.space_before = Pt(6)
-            p.paragraph_format.space_after = Pt(3)
-            run = p.add_run(clean_line)
-            run.bold = True
-            run.font.size = Pt(12)
-            run.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+            r = p.add_run(clean)
+            r.bold = True
         else:
-            p = doc.add_paragraph()
-            p.paragraph_format.space_before = Pt(1)
-            p.paragraph_format.space_after = Pt(3)
-            if ":" in clean_line and len(clean_line.split(":", 1)[0]) < 45:
-                key_part, val_part = clean_line.split(":", 1)
-                r1 = p.add_run(key_part + ":")
-                r1.bold = True
-                p.add_run(val_part)
-            else:
-                p.add_run(clean_line)
-
+            doc.add_paragraph(clean)
         i += 1
 
     buf = io.BytesIO()
@@ -1220,7 +1109,13 @@ async def download_ai_plan_docx(request: Request, token: str = ""):
         if topic_label
         else "Тәрбие сабағының жоспары (№130 бұйрық)"
     )
-    docx_bytes = build_plan_docx(doc_title, plan_text)
+    try:
+        docx_bytes = build_plan_docx(doc_title, plan_text)
+    except Exception as exc:
+        return HTMLResponse(
+            f"<h3>DOCX құжатты жинау қатесі:</h3><pre>{html.escape(str(exc))}</pre>",
+            status_code=500,
+        )
 
     safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", topic_label)[:30].strip("_") or "tarbie_zhospary_130"
     filename = f"{safe_slug}.docx"
