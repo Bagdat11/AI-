@@ -45,7 +45,7 @@ if not SUPABASE_URL or not SUPABASE_KEY:
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 claude_client = (
-    anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=45.0)
+    anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=60.0)
     if ANTHROPIC_API_KEY
     else None
 )
@@ -112,7 +112,7 @@ TRANSLATIONS = {
         "empty_desc": "Жоғарыдағы форма арқылы алғашқы құжатты немесе жетістікті қосыңыз.",
         "logout_title": "Жүйеден шығу",
         "ai_title": "130-бұйрық бойынша тәрбие сабағының жоспары",
-        "ai_subtitle": "PDF немесе Word (.docx) файл жүктеңіз — AI құжатты талдап, 130-бұйрық талаптарына сай тәрбие сабағының жоспарын жасап, .docx етіп жүктеуге береді",
+        "ai_subtitle": "Тақырып жазыңыз немесе үлгі PDF/DOCX файл жүктеңіз — AI тақырыпқа сай толық жоспар құрастырып, .docx етіп жүктеуге береді",
         "field_topic": "Тәрбие сабағының тақырыбы",
         "placeholder_topic": "Мысалы: Адалдық — ар тазалығы",
         "field_group": "Топ / Курс",
@@ -211,7 +211,7 @@ TRANSLATIONS = {
         "empty_desc": "Добавьте первый документ или достижение через форму выше.",
         "logout_title": "Выйти из системы",
         "ai_title": "План воспитательного занятия по приказу №130",
-        "ai_subtitle": "Загрузите PDF или Word (.docx) файл — ИИ проанализирует документ, составит план по №130 и даст скачать в формате .docx",
+        "ai_subtitle": "Укажите тему или загрузите шаблон PDF/DOCX — ИИ составит план под заданную тему и даст скачать в .docx",
         "field_topic": "Тема воспитательного занятия",
         "placeholder_topic": "Например: Честность — чистота совести",
         "field_group": "Группа / Курс",
@@ -396,7 +396,7 @@ def generate_with_claude(system_prompt: str, content_blocks: list) -> str:
         try:
             message = claude_client.messages.create(
                 model=model_name,
-                max_tokens=2048,
+                max_tokens=4096,
                 system=system_prompt,
                 messages=[{"role": "user", "content": content_blocks}],
             )
@@ -957,41 +957,41 @@ async def ask_ai(
     user_obj = get_current_user(request) or {}
     section_name = t["categories"].get(category, category)
     lang_rule = (
-        "Жауапты тек қазақ тілінде, орфографиялық және пунктуациялық қатесіз, ресми әдістемелік стильде жаз."
+        "Жауапты тек қазақ тілінде, грамматикалық және орфографиялық қатесіз, табиғи әрі ресми әдістемелік стильде жаз."
         if lang == "kk"
         else "Пиши ответ только на русском языке, без орфографических и пунктуационных ошибок, в деловом методическом стиле."
     )
 
     system_prompt = (
         "Сен колледж оқытушысы мен кураторына арналған тәжірибелі әдіскерсің. "
-        "Міндетің: берілген құжаттың мазмұнына, көрсетілген деректерге (тақырып, топ, уақыты) және қосымша нұсқауға сүйене отырып, "
-        "№130 бұйрық талаптарына сай толық әрі құрылымды **Тәрбие сабағының жоспарын** құрастыру. "
-        "Құжаттағы деректер мен ойларды бұрмалама, қатесіз және нақты толтыр. "
-        "Жалпы мәліметтерді және сабақтың барысын Markdown кесте (`| ... |`) түрінде де нақты көрсет. "
-        "Жоспар құрылымында мына бөлімдер болсын:\n"
-        "1. Жалпы мәліметтер.\n"
+        "Міндетің: берілген ТАҚЫРЫПҚА толық сай, №130 бұйрық талаптарына сәйкес толық әрі сауатты **Тәрбие сабағының жоспарын** құрастыру. "
+        "Егер файл үлгі/құрылым ретінде тіркелсе, тек құрылымын басшылыққа ал, бірақ жаңа берілген тақырыпқа толық бейімдеп жаз. "
+        "Басқа тақырыптағы (мысалы, бөтен тақырыптардағы) сөздер мен мысалдарды араластырма, жасанды немесе қате сөздер ойлап таппа. "
+        "Жалпы мәліметтерді, ресурстарды және сабақтың барысын Markdown кесте (`| ... |`) түрінде анық етіп жаз. "
+        "Жоспар құрылымында мына бөлімдер толық аяқталып жазылсын:\n"
+        "1. Жалпы мәліметтер (кесте түрінде).\n"
         "2. Тәрбие сабағының мақсаты мен міндеттері.\n"
         "3. Күтілетін нәтижелер.\n"
-        "4. Қажетті ресурстар, көрнекіліктер және құжат негізіндегі материалдар.\n"
-        "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім / талқылау / тапсырмалар, Қорытынды және рефлексия — уақыт бөлінуімен).\n"
+        "4. Қажетті ресурстар мен көрнекіліктер (кесте түрінде).\n"
+        "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім / тапсырмалар, Қорытынды және рефлексия — кесте түрінде, уақытымен).\n"
         f"Оқытушы: {user_obj.get('full_name', '')}, пәні/модулі: {user_obj.get('subject', '')}, бөлім: {section_name}. "
         f"{lang_rule}"
     )
 
     meta_lines = []
     if clean_topic:
-        meta_lines.append(f"Тақырыбы: {clean_topic}")
+        meta_lines.append(f"Негізгі тақырыбы: {clean_topic}")
     if clean_group:
         meta_lines.append(f"Топ / Курс: {clean_group}")
     if clean_time:
         meta_lines.append(f"Уақыты / Күні: {clean_time}")
     if doc_filename:
-        meta_lines.append(f"Файл: {doc_filename}")
+        meta_lines.append(f"Үлгі файл: {doc_filename}")
 
     base_instruction = (
         clean_prompt
         if clean_prompt
-        else "Жүктелген құжат және көрсетілген мәліметтер негізінде 130-бұйрық бойынша тәрбие сабағының жоспарын толық толтырып бер."
+        else "Көрсетілген тақырып пен деректерге сай 130-бұйрық бойынша тәрбие сабағының толық жоспарын жасап бер."
     )
     user_text = ("\n".join(meta_lines) + "\nНұсқау: " + base_instruction) if meta_lines else base_instruction
 
@@ -1013,7 +1013,7 @@ async def ask_ai(
                 extracted = extract_docx_text(doc_bytes)
             except Exception as exc:
                 return render_direct_ai_result_page(clean_topic, "", f"DOCX құжатты оқу қатесі: {exc}", category, "")
-            user_text = f"{user_text}\n\nЖүктелген Word (.docx) құжат мәтіні:\n{extracted[:25000]}"
+            user_text = f"{user_text}\n\nҚұрылымдық үлгі ретінде жүктелген Word (.docx) құжат мәтіні:\n{extracted[:25000]}"
         elif doc_ext == ".doc":
             return render_direct_ai_result_page(
                 clean_topic,
@@ -1024,7 +1024,7 @@ async def ask_ai(
             )
         elif doc_ext == ".txt":
             text_val = doc_bytes.decode("utf-8", errors="replace")
-            user_text = f"{user_text}\n\nЖүктелген құжат мәтіні:\n{text_val[:25000]}"
+            user_text = f"{user_text}\n\nҚұрылымдық үлгі мәтіні:\n{text_val[:25000]}"
         else:
             return render_direct_ai_result_page(
                 clean_topic,
