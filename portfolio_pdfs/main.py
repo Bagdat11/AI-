@@ -545,9 +545,9 @@ async def index(request: Request, category: str = "own_achievements", view: str 
     base_url = str(request.base_url).rstrip("/")
 
     return templates.TemplateResponse(
+        request,
         "dashboard.html",
         {
-            "request": request,
             "user": user,
             "lang": lang,
             "t": t,
@@ -614,7 +614,6 @@ async def take_tarbie_test_page(request: Request, test_id: str, submitted: Optio
     student_name = request.session.pop("last_student_name", "")
 
     context = {
-        "request": request,
         "test": test_obj,
         "submitted": submitted,
         "score": score,
@@ -622,7 +621,7 @@ async def take_tarbie_test_page(request: Request, test_id: str, submitted: Optio
         "student_name": student_name,
     }
     try:
-        return templates.TemplateResponse("test_take.html", context)
+        return templates.TemplateResponse(request, "test_take.html", context)
     except TemplateNotFound:
         return render_fallback_test_page(test_obj, submitted, score, total, student_name)
 
@@ -826,8 +825,9 @@ async def login_page(request: Request, error: Optional[str] = None, info: Option
     lang = get_lang(request)
     t = get_t(request)
     return templates.TemplateResponse(
+        request,
         "login.html",
-        {"request": request, "lang": lang, "t": t, "error": error, "info": info},
+        {"lang": lang, "t": t, "error": error, "info": info},
     )
 
 
