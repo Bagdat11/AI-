@@ -849,7 +849,7 @@
 
             <div class="item-footer">
               {% if item.pdf_url %}
-                <a class="btn-pdf" href="{{ item.pdf_url }}" target="_blank">
+                <a class="btn-pdf" href="/doc/{{ item.id }}" target="_blank">
                   <i data-lucide="file-text" style="width:15px;height:15px;"></i>
                   {{ t.open_doc if active_category == 'platforms' else t.open_pdf }}
                 </a>
