@@ -540,7 +540,7 @@
           <i data-lucide="bot"></i>
           <span>{{ t.ai_nav }}</span>
         </span>
-        <span class="badge">AI</span>
+        <span class="badge">130</span>
       </a>
 
       <a class="nav-link {% if test_mode %}active{% endif %}" href="/?category={{ active_category }}&view=test">
@@ -677,9 +677,47 @@
           <i data-lucide="sparkles" style="width:19px;height:19px;color:#2563eb;"></i>
           {{ t.ai_title }}
         </div>
-        <form method="post" action="/ai/ask">
+        <form method="post" action="/ai/ask" enctype="multipart/form-data">
           <input type="hidden" name="category" value="{{ active_category }}" />
-          <textarea name="prompt" placeholder="{{ t.ai_placeholder }}">{{ ai_prompt }}</textarea>
+
+          <div class="form-grid">
+            <div class="full-width">
+              <label>{{ t.field_topic }}</label>
+              <input type="text" name="topic" placeholder="{{ t.placeholder_topic }}" />
+            </div>
+
+            <div>
+              <label>{{ t.field_group }}</label>
+              <input type="text" name="group_name" placeholder="{{ t.placeholder_group }}" />
+            </div>
+
+            <div>
+              <label>{{ t.field_lesson_time }}</label>
+              <input type="text" name="lesson_time" placeholder="{{ t.placeholder_lesson_time }}" />
+            </div>
+
+            <div class="full-width">
+              <label>{{ t.field_pdf }}</label>
+              <div class="file-drop">
+                <input
+                  type="file"
+                  name="pdf_file"
+                  accept="application/pdf,.pdf"
+                  onchange="document.getElementById('ai-chosen-file').textContent = this.files[0] ? '{{ t.selected_prefix }} ' + this.files[0].name : ''"
+                />
+                <div class="file-drop-content">
+                  <i data-lucide="upload-cloud" style="width:22px;height:22px;color:#2563eb;"></i>
+                  <span>{{ t.drop_hint }}</span>
+                </div>
+                <div id="ai-chosen-file" class="file-name"></div>
+              </div>
+            </div>
+
+            <div class="full-width">
+              <textarea name="prompt" placeholder="{{ t.ai_placeholder }}">{{ ai_prompt }}</textarea>
+            </div>
+          </div>
+
           <div class="form-actions">
             <button type="submit" class="btn-submit">
               <i data-lucide="send" style="width:16px;height:16px;"></i>
@@ -747,15 +785,23 @@
             </div>
 
             <div class="full-width">
-              <label>{{ t.field_pdf }}</label>
+              <label>{{ t.field_doc_platforms if active_category == 'platforms' else t.field_pdf }}</label>
               <div class="file-drop">
-                <input type="file" name="pdf_file" accept="application/pdf,.pdf" onchange="document.getElementById('chosen-file').textContent = this.files[0] ? '{{ t.selected_prefix }} ' + this.files[0].name : ''" />
+                <input
+                  type="file"
+                  name="pdf_file"
+                  accept="{% if active_category == 'platforms' %}.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document{% else %}application/pdf,.pdf{% endif %}"
+                  onchange="document.getElementById('chosen-file').textContent = this.files[0] ? '{{ t.selected_prefix }} ' + this.files[0].name : ''"
+                />
                 <div class="file-drop-content">
                   <i data-lucide="upload-cloud" style="width:22px;height:22px;color:#2563eb;"></i>
-                  <span>{{ t.drop_hint }}</span>
+                  <span>{{ t.drop_hint_platforms if active_category == 'platforms' else t.drop_hint }}</span>
                 </div>
                 <div id="chosen-file" class="file-name"></div>
               </div>
+              {% if item_error %}
+                <div class="ai-err">{{ item_error }}</div>
+              {% endif %}
             </div>
           </div>
 
@@ -805,7 +851,7 @@
               {% if item.pdf_url %}
                 <a class="btn-pdf" href="{{ item.pdf_url }}" target="_blank">
                   <i data-lucide="file-text" style="width:15px;height:15px;"></i>
-                  {{ t.open_pdf }}
+                  {{ t.open_doc if active_category == 'platforms' else t.open_pdf }}
                 </a>
               {% else %}
                 <span style="font-size:12px;color:#94a3b8;">{{ t.no_pdf }}</span>
