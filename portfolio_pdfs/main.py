@@ -47,7 +47,7 @@ if not SUPABASE_URL or not SUPABASE_KEY:
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 claude_client = (
-    anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=90.0)
+    anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=120.0)
     if ANTHROPIC_API_KEY
     else None
 )
@@ -324,6 +324,9 @@ def _is_md_table_row(line: str) -> bool:
     s = line.strip()
     if not s or "|" not in s:
         return False
+    # Кесте қатары кемінде 2 бағаннан тұруы керек және ішінде ұзын тапсырма мәтіні болмауы тиіс
+    if len(s) > 450:
+        return False
     if s.startswith("|") and s.endswith("|") and s.count("|") >= 2:
         return True
     if not s.startswith("|") and s.count("|") >= 2:
@@ -355,7 +358,7 @@ def _set_cell_shading(cell, fill_hex: str) -> None:
     tcPr.append(shd)
 
 
-def _set_cell_margins(cell, top: int = 90, bottom: int = 90, left: int = 130, right: int = 130) -> None:
+def _set_cell_margins(cell, top: int = 85, bottom: int = 85, left: int = 120, right: int = 120) -> None:
     tcPr = cell._tc.get_or_add_tcPr()
     for child in list(tcPr):
         if child.tag.endswith("tcMar"):
@@ -437,7 +440,9 @@ def build_plan_docx(title_text: str, plan_body: str) -> bytes:
             continue
 
         clean_line = _strip_md(re.sub(r"^#{1,6}\s*", "", stripped).strip())
-        if re.match(r"^(\d+[\).\s]+|[А-ЯӘІҢҒҮҰҚӨҺA-Za-z]\.[\s]+)", clean_line) and len(clean_line) < 130:
+        if re.match(r"^(I|II|III|IV|V)\.\s+", clean_line) or (
+            re.match(r"^(\d+[\).\s]+|[А-ЯӘІҢҒҮҰҚӨҺA-Za-z]\.[\s]+)", clean_line) and len(clean_line) < 130
+        ):
             p = doc.add_paragraph()
             p.paragraph_format.space_before = Pt(6)
             p.paragraph_format.space_after = Pt(3)
@@ -474,7 +479,7 @@ def generate_with_claude(system_prompt: str, content_blocks: list) -> str:
         try:
             message = claude_client.messages.create(
                 model=model_name,
-                max_tokens=4096,
+                max_tokens=8192,
                 system=system_prompt,
                 messages=[{"role": "user", "content": content_blocks}],
             )
@@ -1045,14 +1050,15 @@ async def ask_ai(
         "Міндетің: берілген ТАҚЫРЫПҚА толық сай, №130 бұйрық талаптарына сәйкес толық әрі сауатты **Тәрбие сабағының жоспарын** құрастыру. "
         "Егер файл үлгі/құрылым ретінде тіркелсе, тек құрылымын басшылыққа ал, бірақ жаңа берілген тақырыпқа толық бейімдеп жаз. "
         "Басқа тақырыптағы сөздер мен мысалдарды араластырма, жасанды немесе мағынасыз сөз тіркестерін қолданба. "
-        "Жалпы мәліметтерді, ресурстарды және сабақтың барысын міндетті түрде Markdown кесте (`| ... |` және `| --- | --- |`) түрінде жаз. "
-        "Кесте ішінде жаңа жол қажет болса `<br>` қолдан, бірақ кестенің бір қатарын бірнеше бөлек жолға бөлме. "
-        "Жоспар құрылымында мына бөлімдер толық аяқталып жазылсын:\n"
+        "Кестелерді тек нақты кестелік бөлімдерге ғана қолдан (1. Жалпы мәліметтер, 4. Қажетті ресурстар мен көрнекіліктер, 5. Сабақтың барысы). "
+        "Тапсырмалар мен кейстерді (1-тапсырма, 2-тапсырма, 3-тапсырма т.б.) `| ... |` кесте жолы етіп бастама — тапсырма сипаттамасын қарапайым мәтін немесе тізім түрінде жаз. "
+        "Әр кестенің қатары қысқа әрі нақты болсын, жоспарды соңына дейін (Қорытынды және рефлексия бөліміне дейін) толық аяқта.\n"
+        "Жоспар құрылымында мына бөлімдер толық жазылсын:\n"
         "1. Жалпы мәліметтер (2 бағанды кесте: Параметр | Мәлімет).\n"
         "2. Тәрбие сабағының мақсаты мен міндеттері.\n"
-        "3. Күтілетін нәтижелер.\n"
-        "4. Қажетті ресурстар мен көрнекіліктер (кесте түрінде: Ресурс түрі | Атауы | Мақсаты).\n"
-        "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім / тапсырмалар, Қорытынды және рефлексия — кесте түрінде: Кезеңі | Уақыты | Педагогтің әрекеті | Оқушының әрекеті | Ресурстар мен бағалау).\n"
+        "3. Күтілетін нәтижелер (3 бағанды кесте: Білімі | Дағдысы | Құндылығы).\n"
+        "4. Қажетті ресурстар мен көрнекіліктер (3 бағанды кесте: Ресурс түрі | Атауы | Мақсаты).\n"
+        "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім, Қорытынды және рефлексия — әр бөлімде 5 бағанды кесте: Кезеңі | Уақыты | Педагогтің әрекеті | Оқушының әрекеті | Ресурстар мен бағалау).\n"
         f"Оқытушы: {user_obj.get('full_name', '')}, пәні/модулі: {user_obj.get('subject', '')}, бөлім: {section_name}. "
         f"{lang_rule}"
     )
