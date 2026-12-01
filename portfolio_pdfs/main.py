@@ -279,13 +279,11 @@ TRANSLATIONS = {
 
 BASE_DIR = Path(__file__).resolve().parent
 app = FastAPI(title="AI ұстаз")
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=SESSION_SECRET,
-    https_only=True,
-    same_site="lax",
-)
+app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET)
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+
+# Соңғы дайындалған жоспарды .docx жүктеу үшін сақтау (сессияға тәуелсіз)
+LAST_GENERATED_PLANS: dict[str, dict[str, str]] = {}
 
 
 def extract_docx_text(file_bytes: bytes) -> str:
@@ -355,6 +353,62 @@ def generate_with_claude(system_prompt: str, content_blocks: list) -> str:
             raise
 
     raise last_exc or RuntimeError("Белсенді Claude үлгісі табылмады")
+
+
+def render_direct_ai_result_page(
+    topic_label: str,
+    plan_text: str,
+    error_text: str,
+    category: str,
+    download_token: str,
+) -> HTMLResponse:
+    safe_topic = html.escape(topic_label or "Тәрбие сабағының жоспары")
+    safe_cat = html.escape(category or "order_130")
+    safe_token = html.escape(download_token or "")
+
+    if error_text:
+        body_block = f"""
+        <div style="background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;padding:16px;border-radius:12px;font-size:14px;line-height:1.6;">
+            <strong>Қате:</strong> {html.escape(error_text)}
+        </div>
+        """
+    else:
+        download_btn = ""
+        if safe_token:
+            download_btn = f"""
+            <div style="margin-top:20px;">
+                <a href="/ai/download-docx?token={safe_token}" style="display:inline-block;background:#059669;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:600;font-size:14px;">
+                    Word (.docx) жүктеу
+                </a>
+            </div>
+            """
+        body_block = f"""
+        <div style="background:#f8fafc;border:1px solid #cbd5e1;padding:20px;border-radius:12px;white-space:pre-wrap;font-size:14px;line-height:1.65;color:#0f172a;">
+{html.escape(plan_text)}
+        </div>
+        {download_btn}
+        """
+
+    page_html = f"""<!DOCTYPE html>
+<html lang="kk">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>130-бұйрық тәрбие жоспары — {safe_topic}</title>
+</head>
+<body style="font-family:Arial,sans-serif;max-width:900px;margin:32px auto;padding:0 18px;background:#f1f5f9;color:#0f172a;">
+    <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:18px;">
+            <h2 style="margin:0;font-size:20px;">130-бұйрық тәрбие сабағының жоспары</h2>
+            <a href="/?category={safe_cat}&view=ai" style="background:#2563eb;color:#fff;text-decoration:none;padding:9px 16px;border-radius:9px;font-size:13.5px;font-weight:600;">
+                ← Кері қайту
+            </a>
+        </div>
+        {body_block}
+    </div>
+</body>
+</html>"""
+    return HTMLResponse(content=page_html)
 
 
 def get_lang(request: Request) -> str:
@@ -803,7 +857,7 @@ async def upload_avatar(
     return RedirectResponse(url=f"/?category={category}{suffix}", status_code=303)
 
 
-@app.post("/ai/ask")
+@app.post("/ai/ask", response_class=HTMLResponse)
 async def ask_ai(
     request: Request,
     prompt: str = Form(""),
@@ -813,10 +867,6 @@ async def ask_ai(
     category: str = Form("order_130"),
     pdf_file: Optional[UploadFile] = File(None),
 ):
-    user = get_current_user(request)
-    if not user:
-        return RedirectResponse(url="/login", status_code=303)
-
     if category not in CATEGORY_KEYS:
         category = "order_130"
 
@@ -828,9 +878,6 @@ async def ask_ai(
     clean_group = group_name.strip()
     clean_time = lesson_time.strip()
 
-    request.session["ai_prompt"] = clean_prompt
-    request.session["ai_topic_saved"] = clean_topic
-
     doc_bytes: Optional[bytes] = None
     doc_filename = ""
     doc_ext = ""
@@ -840,13 +887,12 @@ async def ask_ai(
         doc_bytes = await pdf_file.read()
 
     if not doc_bytes and not clean_prompt and not clean_topic:
-        request.session["ai_error"] = t["ai_empty_prompt"]
-        return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
+        return render_direct_ai_result_page(clean_topic, "", t["ai_empty_prompt"], category, "")
 
     if not claude_client:
-        request.session["ai_error"] = t["ai_missing_key"]
-        return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
+        return render_direct_ai_result_page(clean_topic, "", t["ai_missing_key"], category, "")
 
+    user_obj = get_current_user(request) or {}
     section_name = t["categories"].get(category, category)
     lang_rule = (
         "Жауапты тек қазақ тілінде, орфографиялық және пунктуациялық қатесіз, ресми әдістемелік стильде жаз."
@@ -865,7 +911,7 @@ async def ask_ai(
         "3. Күтілетін нәтижелер.\n"
         "4. Қажетті ресурстар, көрнекіліктер және құжат негізіндегі материалдар.\n"
         "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім / талқылау / тапсырмалар, Қорытынды және рефлексия — уақыт бөлінуімен).\n"
-        f"Оқытушы: {user.get('full_name', '')}, пәні/модулі: {user.get('subject', '')}, бөлім: {section_name}. "
+        f"Оқытушы: {user_obj.get('full_name', '')}, пәні/модулі: {user_obj.get('subject', '')}, бөлім: {section_name}. "
         f"{lang_rule}"
     )
 
@@ -903,45 +949,61 @@ async def ask_ai(
             try:
                 extracted = extract_docx_text(doc_bytes)
             except Exception as exc:
-                request.session["ai_error"] = f"DOCX құжатты оқу қатесі: {exc}"
-                return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
+                return render_direct_ai_result_page(clean_topic, "", f"DOCX құжатты оқу қатесі: {exc}", category, "")
             user_text = f"{user_text}\n\nЖүктелген Word (.docx) құжат мәтіні:\n{extracted[:25000]}"
         elif doc_ext == ".doc":
-            request.session["ai_error"] = (
-                "Ескі .doc форматы тікелей оқылмайды. Файлды Word-та ашып, "
-                "«Документ Word (*.docx)» ретінде сақтап қайта жүктеңіз."
+            return render_direct_ai_result_page(
+                clean_topic,
+                "",
+                "Ескі .doc форматы тікелей оқылмайды. Файлды Word-та ашып, «Документ Word (*.docx)» ретінде сақтап қайта жүктеңіз.",
+                category,
+                "",
             )
-            return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
         elif doc_ext == ".txt":
             text_val = doc_bytes.decode("utf-8", errors="replace")
             user_text = f"{user_text}\n\nЖүктелген құжат мәтіні:\n{text_val[:25000]}"
         else:
-            request.session["ai_error"] = "Тәрбие жоспары үшін PDF немесе DOCX (.docx) файлын жүктеңіз."
-            return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
+            return render_direct_ai_result_page(
+                clean_topic,
+                "",
+                "Тәрбие жоспары үшін PDF немесе DOCX (.docx) файлын жүктеңіз.",
+                category,
+                "",
+            )
 
     content_blocks.append({"type": "text", "text": user_text})
 
     try:
         answer = generate_with_claude(system_prompt, content_blocks)
-        request.session["ai_response"] = answer
     except Exception as exc:
-        request.session["ai_error"] = f"{t['ai_error']} {exc}"
+        return render_direct_ai_result_page(clean_topic, "", f"{t['ai_error']} {exc}", category, "")
 
-    return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
+    token = uuid.uuid4().hex[:12]
+    LAST_GENERATED_PLANS[token] = {
+        "topic": clean_topic,
+        "text": answer,
+    }
+    return render_direct_ai_result_page(clean_topic, answer, "", category, token)
 
 
 @app.get("/ai/download-docx")
-async def download_ai_plan_docx(request: Request):
-    user = get_current_user(request)
-    if not user:
-        return RedirectResponse(url="/login", status_code=303)
+async def download_ai_plan_docx(request: Request, token: str = ""):
+    plan_item = LAST_GENERATED_PLANS.get(token) if token else None
+    if plan_item:
+        plan_text = plan_item.get("text", "").strip()
+        topic_label = plan_item.get("topic", "").strip()
+    else:
+        plan_text = (request.session.get("ai_response") or "").strip()
+        topic_label = (request.session.get("ai_topic_saved") or "").strip()
 
-    plan_text = (request.session.get("ai_response") or "").strip()
     if not plan_text:
         return HTMLResponse("<h3>Алдымен тәрбие сабағының жоспарын жасаңыз</h3>", status_code=400)
 
-    topic_label = (request.session.get("ai_topic_saved") or "").strip()
-    doc_title = f"Тәрбие сабағының жоспары — {topic_label}" if topic_label else "Тәрбие сабағының жоспары (№130 бұйрық)"
+    doc_title = (
+        f"Тәрбие сабағының жоспары — {topic_label}"
+        if topic_label
+        else "Тәрбие сабағының жоспары (№130 бұйрық)"
+    )
     docx_bytes = build_plan_docx(doc_title, plan_text)
 
     safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", topic_label)[:30].strip("_") or "tarbie_zhospary_130"
