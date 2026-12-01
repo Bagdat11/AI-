@@ -1,3 +1,4 @@
+import base64
 import html
 import json
 import os
@@ -7,12 +8,12 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
+import anthropic
 import bcrypt
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from google import genai
 from jinja2 import TemplateNotFound
 from starlette.middleware.sessions import SessionMiddleware
 from supabase import Client, create_client
@@ -22,15 +23,26 @@ load_dotenv()
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
 SESSION_SECRET = os.getenv("SESSION_SECRET", "dev-secret-key")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-4-5").strip()
 
 if not SUPABASE_URL or not SUPABASE_KEY:
     raise RuntimeError(".env файлында SUPABASE_URL немесе SUPABASE_KEY көрсетілмеген")
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
-gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
-GEMINI_MODEL = "gemini-2.5-flash"
+claude_client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY) if ANTHROPIC_API_KEY else None
 BUCKET_NAME = "portfolio_pdfs"
+
+ALLOWED_PLATFORM_DOCS = {
+    ".pdf": "application/pdf",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xls": "application/vnd.ms-excel",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".txt": "text/plain",
+}
 
 FALLBACK_TESTS: dict[str, dict] = {}
 FALLBACK_RESULTS: list[dict] = []
@@ -50,7 +62,7 @@ TRANSLATIONS = {
         "login_page_title": "Кіру / Тіркелу — AI ұстаз",
         "app_subtitle": "Оқытушының цифрлық базасы",
         "nav_title": "Портфолио бөлімдері",
-        "ai_nav": "AI Көмекші",
+        "ai_nav": "130-бұйрық тәрбие жоспары",
         "test_nav": "Тәрбие тест",
         "upload_photo_title": "Суретті өзгерту",
         "page_subtitle": "Құжаттарды, сертификаттарды және оқу-әдістемелік материалдарды жүйелеу",
@@ -65,25 +77,34 @@ TRANSLATIONS = {
         "field_desc": "Қысқаша сипаттамасы",
         "placeholder_desc": "Жұмыстың мазмұны, нәтижесі немесе ескертпе...",
         "field_pdf": "PDF құжат тіркеу (міндетті емес, 50 МБ дейін)",
+        "field_doc_platforms": "Құжат тіркеу (PDF, DOC, DOCX, XLS, PPT, 50 МБ дейін)",
         "drop_hint": "PDF файлды таңдау үшін басыңыз немесе осы жерге сүйреп әкеліңіз",
+        "drop_hint_platforms": "Құжатты (PDF, DOC, DOCX т.б.) таңдау үшін басыңыз немесе осында сүйреп әкеліңіз",
         "selected_prefix": "Таңдалды:",
         "btn_save": "Портфолиоға сақтау",
         "list_title": "Сақталған материалдар тізімі",
         "open_pdf": "PDF ашу",
-        "no_pdf": "PDF тіркелмеген",
+        "open_doc": "Құжатты ашу",
+        "no_pdf": "Құжат тіркелмеген",
         "btn_delete": "Өшіру",
         "confirm_delete": "Бұл жазбаны өшіруге сенімдісіз бе?",
         "empty_title": "Бұл бөлімде әзірге жазба жоқ",
         "empty_desc": "Жоғарыдағы форма арқылы алғашқы құжатты немесе жетістікті қосыңыз.",
         "logout_title": "Жүйеден шығу",
-        "ai_title": "AI Көмекші (Gemini)",
-        "ai_subtitle": "Колледждің ақылды оқу платформасы: сабақ жоспары, тапсырма, тест және әдістемелік көмек",
-        "ai_placeholder": "Мысалы: Python функциялары тақырыбына 5 тест сұрағын және сабақ мақсатын құрастыр...",
-        "ai_btn": "Сұрау жіберу",
-        "ai_answer_label": "AI жауабы:",
-        "ai_missing_key": ".env файлында GEMINI_API_KEY көрсетілмеген.",
-        "ai_empty_prompt": "Сұрақ немесе тапсырма мәтінін жазыңыз.",
-        "ai_error": "Gemini API қатесі:",
+        "ai_title": "130-бұйрық бойынша тәрбие сабағының жоспары",
+        "ai_subtitle": "PDF файл жүктеңіз — Claude API құжатты талдап, 130-бұйрық талаптарына сай тәрбие сабағының жоспарын қатесіз толтырып береді",
+        "field_topic": "Тәрбие сабағының тақырыбы",
+        "placeholder_topic": "Мысалы: Адалдық — ар тазалығы",
+        "field_group": "Топ / Курс",
+        "placeholder_group": "Мысалы: 1-курс, ПО-26 тобы",
+        "field_lesson_time": "Уақыты / Күні",
+        "placeholder_lesson_time": "Мысалы: 27.11.2026, 45 минут",
+        "ai_placeholder": "Қосымша мәлімет немесе нұсқау (мысалы: ескертпе, формат немесе арнайы тапсырма)...",
+        "ai_btn": "130-бұйрық жоспарын жасау",
+        "ai_answer_label": "Дайын 130-бұйрық жоспары:",
+        "ai_missing_key": "Render Environment немесе .env файлында ANTHROPIC_API_KEY көрсетілмеген.",
+        "ai_empty_prompt": "PDF файл жүктеңіз немесе тақырып/нұсқау жазыңыз.",
+        "ai_error": "Claude API қатесі:",
         "avatar_error": "Суретті жүктеу қатесі:",
         "test_title_heading": "Тәрбие тест",
         "test_subtitle": "Студенттерге тәрбие бағытында тест құрастыру, сілтеме жіберу және нәтижені көру",
@@ -139,7 +160,7 @@ TRANSLATIONS = {
         "login_page_title": "Вход / Регистрация — AI ұстаз",
         "app_subtitle": "Цифровая база преподавателя",
         "nav_title": "Разделы портфолио",
-        "ai_nav": "AI Помощник",
+        "ai_nav": "План воспитания (№130)",
         "test_nav": "Воспитательный тест",
         "upload_photo_title": "Изменить фото",
         "page_subtitle": "Систематизация документов, сертификатов и учебно-методических материалов",
@@ -154,25 +175,34 @@ TRANSLATIONS = {
         "field_desc": "Краткое описание",
         "placeholder_desc": "Содержание работы, результат или примечание...",
         "field_pdf": "Прикрепить PDF-документ (необязательно, до 50 МБ)",
+        "field_doc_platforms": "Прикрепить документ (PDF, DOC, DOCX, XLS, PPT, до 50 МБ)",
         "drop_hint": "Нажмите, чтобы выбрать PDF-файл, или перетащите его сюда",
+        "drop_hint_platforms": "Нажмите, чтобы выбрать документ (PDF, DOC, DOCX и др.), или перетащите сюда",
         "selected_prefix": "Выбрано:",
         "btn_save": "Сохранить в портфолио",
         "list_title": "Список сохранённых материалов",
         "open_pdf": "Открыть PDF",
-        "no_pdf": "PDF не прикреплён",
+        "open_doc": "Открыть документ",
+        "no_pdf": "Документ не прикреплён",
         "btn_delete": "Удалить",
         "confirm_delete": "Вы уверены, что хотите удалить эту запись?",
         "empty_title": "В этом разделе пока нет записей",
         "empty_desc": "Добавьте первый документ или достижение через форму выше.",
         "logout_title": "Выйти из системы",
-        "ai_title": "AI Помощник (Gemini)",
-        "ai_subtitle": "Умная учебная платформа колледжа: планы уроков, задания, тесты и методическая помощь",
-        "ai_placeholder": "Например: Составь 5 тестовых вопросов и цель урока по теме Функции Python...",
-        "ai_btn": "Отправить",
-        "ai_answer_label": "Ответ AI:",
-        "ai_missing_key": "В файле .env не указан GEMINI_API_KEY.",
-        "ai_empty_prompt": "Введите текст запроса.",
-        "ai_error": "Ошибка Gemini API:",
+        "ai_title": "План воспитательного занятия по приказу №130",
+        "ai_subtitle": "Загрузите PDF-файл — Claude API проанализирует документ и без ошибок заполнит план воспитательного занятия по приказу №130",
+        "field_topic": "Тема воспитательного занятия",
+        "placeholder_topic": "Например: Честность — чистота совести",
+        "field_group": "Группа / Курс",
+        "placeholder_group": "Например: 1 курс, группа ПО-26",
+        "field_lesson_time": "Время / Дата",
+        "placeholder_lesson_time": "Например: 27.11.2026, 45 минут",
+        "ai_placeholder": "Дополнительные данные или инструкция (например: примечание, формат или особое задание)...",
+        "ai_btn": "Сформировать план по №130",
+        "ai_answer_label": "Готовый план по приказу №130:",
+        "ai_missing_key": "В Environment на Render или в файле .env не указан ANTHROPIC_API_KEY.",
+        "ai_empty_prompt": "Загрузите PDF-файл или укажите тему/инструкцию.",
+        "ai_error": "Ошибка Claude API:",
         "avatar_error": "Ошибка загрузки фото:",
         "test_title_heading": "Воспитательный тест",
         "test_subtitle": "Создание теста для студентов, отправка ссылки и просмотр результатов",
@@ -509,6 +539,7 @@ async def index(request: Request, category: str = "own_achievements", view: str 
     ai_prompt = request.session.pop("ai_prompt", "")
     avatar_error = request.session.pop("avatar_error", None)
     test_error = request.session.pop("test_error", None)
+    item_error = request.session.pop("item_error", None)
 
     tests, test_results = load_tests_and_results(user["id"])
     base_url = str(request.base_url).rstrip("/")
@@ -531,6 +562,7 @@ async def index(request: Request, category: str = "own_achievements", view: str 
             "ai_prompt": ai_prompt,
             "avatar_error": avatar_error,
             "test_error": test_error,
+            "item_error": item_error,
             "tests": tests,
             "test_results": test_results,
             "base_url": base_url,
@@ -677,43 +709,110 @@ async def upload_avatar(
 @app.post("/ai/ask")
 async def ask_ai(
     request: Request,
-    prompt: str = Form(...),
-    category: str = Form("own_achievements"),
+    prompt: str = Form(""),
+    topic: str = Form(""),
+    group_name: str = Form(""),
+    lesson_time: str = Form(""),
+    category: str = Form("order_130"),
+    pdf_file: Optional[UploadFile] = File(None),
 ):
     user = get_current_user(request)
     if not user:
         return RedirectResponse(url="/login", status_code=303)
 
     if category not in CATEGORY_KEYS:
-        category = "own_achievements"
+        category = "order_130"
 
     lang = get_lang(request)
     t = get_t(request)
+
     clean_prompt = prompt.strip()
+    clean_topic = topic.strip()
+    clean_group = group_name.strip()
+    clean_time = lesson_time.strip()
+
     request.session["ai_prompt"] = clean_prompt
 
-    if not clean_prompt:
+    pdf_bytes: Optional[bytes] = None
+    pdf_filename = ""
+    if pdf_file and pdf_file.filename:
+        pdf_filename = pdf_file.filename
+        pdf_bytes = await pdf_file.read()
+
+    if not pdf_bytes and not clean_prompt and not clean_topic:
         request.session["ai_error"] = t["ai_empty_prompt"]
         return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
 
-    if not gemini_client:
+    if not claude_client:
         request.session["ai_error"] = t["ai_missing_key"]
         return RedirectResponse(url=f"/?category={category}&view=ai", status_code=303)
 
     section_name = t["categories"].get(category, category)
-    lang_instruction = "Тек қазақ тілінде жауап бер." if lang == "kk" else "Отвечай только на русском языке."
-    system_prompt = (
-        f"Сен колледж оқытушысына көмектесетін AI әдіскер-көмекшісің. "
-        f"Оқытушы пәні: {user.get('subject', '')}. Қазіргі бөлім: {section_name}. "
-        f"{lang_instruction} Жауапты нақты, құрылымды және пайдалы етіп жаз."
+    lang_rule = (
+        "Жауапты тек қазақ тілінде, орфографиялық және пунктуациялық қатесіз, ресми әдістемелік стильде жаз."
+        if lang == "kk"
+        else "Пиши ответ только на русском языке, без орфографических и пунктуационных ошибок, в деловом методическом стиле."
     )
 
-    try:
-        response = gemini_client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=f"{system_prompt}\n\nСұрау: {clean_prompt}",
+    system_prompt = (
+        "Сен колледж оқытушысы мен кураторына арналған тәжірибелі әдіскерсің. "
+        "Міндетің: берілген PDF құжаттың мазмұнына, көрсетілген деректерге (тақырып, топ, уақыты) және қосымша нұсқауға сүйене отырып, "
+        "№130 бұйрық талаптарына сай толық әрі құрылымды **Тәрбие сабағының жоспарын** құрастыру. "
+        "PDF құжаттағы деректер мен ойларды бұрмалама, қатесіз және нақты толтыр. "
+        "Жоспар құрылымында мына бөлімдер болсын:\n"
+        "1. Жалпы мәліметтер (Білім беру ұйымы/колледж, педагог/куратор, топ/курс, уақыты/күні, тақырыбы).\n"
+        "2. Тәрбие сабағының мақсаты мен міндеттері.\n"
+        "3. Күтілетін нәтижелер.\n"
+        "4. Қажетті ресурстар, көрнекіліктер және PDF құжат негізіндегі материалдар.\n"
+        "5. Сабақтың барысы (Кіріспе бөлім, Негізгі бөлім / талқылау / тапсырмалар, Қорытынды және рефлексия — уақыт бөлінуімен).\n"
+        f"Оқытушы: {user.get('full_name', '')}, пәні/модулі: {user.get('subject', '')}, бөлім: {section_name}. "
+        f"{lang_rule}"
+    )
+
+    meta_lines = []
+    if clean_topic:
+        meta_lines.append(f"Тақырыбы: {clean_topic}")
+    if clean_group:
+        meta_lines.append(f"Топ / Курс: {clean_group}")
+    if clean_time:
+        meta_lines.append(f"Уақыты / Күні: {clean_time}")
+    if pdf_filename:
+        meta_lines.append(f"PDF файл: {pdf_filename}")
+
+    base_instruction = (
+        clean_prompt
+        if clean_prompt
+        else "Жүктелген PDF құжат және көрсетілген мәліметтер негізінде 130-бұйрық бойынша тәрбие сабағының жоспарын толық толтырып бер."
+    )
+    user_text = ("\n".join(meta_lines) + "\nНұсқау: " + base_instruction) if meta_lines else base_instruction
+
+    content_blocks: list = []
+    if pdf_bytes:
+        content_blocks.append(
+            {
+                "type": "document",
+                "source": {
+                    "type": "base64",
+                    "media_type": "application/pdf",
+                    "data": base64.standard_b64encode(pdf_bytes).decode("utf-8"),
+                },
+            }
         )
-        request.session["ai_response"] = (response.text or "").strip()
+    content_blocks.append({"type": "text", "text": user_text})
+
+    try:
+        message = claude_client.messages.create(
+            model=CLAUDE_MODEL,
+            max_tokens=4096,
+            system=system_prompt,
+            messages=[{"role": "user", "content": content_blocks}],
+        )
+        answer_parts = [
+            block.text
+            for block in message.content
+            if getattr(block, "type", None) == "text"
+        ]
+        request.session["ai_response"] = "\n".join(answer_parts).strip()
     except Exception as exc:
         request.session["ai_error"] = f"{t['ai_error']} {exc}"
 
@@ -817,14 +916,29 @@ async def create_item(
     if pdf_file and pdf_file.filename:
         content = await pdf_file.read()
         if content:
-            storage_path = f"{user['id']}/{category}/{uuid.uuid4()}.pdf"
-            supabase.storage.from_(BUCKET_NAME).upload(
-                path=storage_path,
-                file=content,
-                file_options={"content-type": "application/pdf"},
+            ext = os.path.splitext(pdf_file.filename)[1].lower()
+            allowed_map = (
+                ALLOWED_PLATFORM_DOCS
+                if category == "platforms"
+                else {".pdf": "application/pdf"}
             )
-            pdf_path = storage_path
-            pdf_url = supabase.storage.from_(BUCKET_NAME).get_public_url(storage_path)
+            if ext not in allowed_map:
+                request.session["item_error"] = f"Қолдау көрсетілмейтін файл форматы: {ext}"
+                return RedirectResponse(url=f"/?category={category}", status_code=303)
+
+            content_type = allowed_map[ext]
+            storage_path = f"{user['id']}/{category}/{uuid.uuid4()}{ext}"
+            try:
+                supabase.storage.from_(BUCKET_NAME).upload(
+                    path=storage_path,
+                    file=content,
+                    file_options={"content-type": content_type},
+                )
+                pdf_path = storage_path
+                pdf_url = supabase.storage.from_(BUCKET_NAME).get_public_url(storage_path)
+            except Exception as exc:
+                request.session["item_error"] = f"Файлды жүктеу қатесі: {exc}"
+                return RedirectResponse(url=f"/?category={category}", status_code=303)
 
     parsed_date = None
     if event_date:
